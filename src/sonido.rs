@@ -8,6 +8,7 @@ use crate::actor::Suceso;
 use crate::azar::Azar;
 use crate::compas::Juicio;
 use crate::partida::*;
+use crate::registro::Opciones;
 
 const HZ: f32 = 22050.0;
 
@@ -179,6 +180,7 @@ fn sonar(
     mut commands: Commands,
     banco: Res<Banco>,
     silencio: Res<Silencio>,
+    opciones: Res<Opciones>,
     mut azar: ResMut<Azar>,
     mut sucesos: MessageReader<Suceso>,
 ) {
@@ -198,12 +200,14 @@ fn sonar(
             Suceso::Especial { .. } | Suceso::Invocar { .. } => (&banco.especial, 0.6),
             Suceso::Muerte { .. } => (&banco.muerte, 0.65),
             Suceso::Cura { .. } => (&banco.cura, 0.5),
+            Suceso::Nota { dorada: true, .. } => (&banco.cura, 0.4),
             Suceso::Nota { juicio: Juicio::Perfecto, .. } => (&banco.palma, 0.5),
             Suceso::Estallido { .. } => (&banco.golpazo, 0.8),
             Suceso::Remate { .. } => (&banco.parada, 0.7),
-            Suceso::Aviso { .. } | Suceso::Aparicion { .. } | Suceso::Nota { .. } => continue,
+            Suceso::Aviso { .. } | Suceso::Aparicion { .. } | Suceso::Arenga { .. } | Suceso::Nota { .. } => continue,
         };
-        if silencio.0 {
+        let vol = vol * opciones.efectos as f32 / 8.0;
+        if silencio.0 || vol <= 0.0 {
             continue;
         }
         // Tono algo distinto cada vez, para que no suene a repetición.
@@ -215,13 +219,20 @@ fn sonar(
 fn silenciar(
     teclas: Res<ButtonInput<KeyCode>>,
     escucha: Res<crate::escucha::Escucha>,
-    mut s: ResMut<Silencio>, mut musica: Query<&mut AudioSink, With<Musica>>) {
+    opciones: Res<Opciones>,
+    mut s: ResMut<Silencio>,
+    mut musica: Query<&mut AudioSink, With<Musica>>,
+) {
     if teclas.just_pressed(KeyCode::KeyM) {
         s.0 = !s.0;
     }
     // La música del juego calla cuando el jugador pone la suya.
     let callar = s.0 || escucha.oyendo;
     for mut m in &mut musica {
+        let vol = Volume::Linear(0.34 * opciones.musica as f32 / 8.0);
+        if m.volume() != vol && !m.is_muted() {
+            m.set_volume(vol);
+        }
         if m.is_muted() != callar {
             if callar { m.mute() } else { m.unmute() }
         }

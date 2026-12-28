@@ -1,5 +1,5 @@
 //! Con DUELO_CAPTURA=<carpeta> el juego se juega solo a tiempo fijo, guarda
-//! imágenes y sale. DUELO_ESCENA=<héroe>,<oleada>[,duelo] elige qué mostrar;
+//! imágenes y sale. DUELO_ESCENA=<héroe>,<oleada>[,duelo|,oferta|,fin] elige qué mostrar;
 //! DUELO_ESCENA=teclas maneja el juego con el teclado. Con DUELO_MEDIR=<segundos>
 //! se juega solo a velocidad real y escribe cuánto tardan.
 
@@ -20,6 +20,10 @@ pub struct Guion {
     duelo: bool,
     /// Recorre menús y controles con pulsaciones de teclado.
     teclas: bool,
+    /// Muestra la elección de mejoras tras la oleada pedida.
+    oferta: bool,
+    /// Muestra la pantalla final.
+    fin: bool,
     cuadro: u32,
 }
 
@@ -37,7 +41,7 @@ impl Plugin for CapturaPlugin {
         let mut it = escena.split(',');
         let mut num = || it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let (heroe, oleada) = (num(), num());
-        app.insert_resource(Guion { carpeta, heroe, oleada, duelo: escena.ends_with("duelo"), teclas: escena == "teclas", cuadro: 0 })
+        app.insert_resource(Guion { carpeta, heroe, oleada, duelo: escena.ends_with("duelo"), teclas: escena == "teclas", oferta: escena.ends_with("oferta"), fin: escena.ends_with("fin"), cuadro: 0 })
             .insert_resource(crate::sonido::Silencio(true))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
             .add_systems(Update, dirigir_captura)
@@ -113,28 +117,36 @@ fn dirigir_captura(
             let ruta = format!("{}/teclas_{c:04}.png", g.carpeta);
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(ruta));
         }
+        if c > 1040 {
+            salir.write(AppExit::Success);
+        }
         return;
     }
     if c == 60 {
         p.heroe = HEROES[g.heroe % 4];
         p.rival = HEROES[(g.heroe + 1) % 4];
         p.modo = if g.duelo { Modo::Duelo } else { Modo::Cripta };
-        p.automatico = true;
+        p.automatico = !g.oferta;
         commands.run_system_cached(empezar);
         sig.set(Pantalla::Juego);
     }
     if c == 63 {
         p.oleada = g.oleada;
+        p.sala = g.oleada / 5 % 2;
+        p.en_pelea = g.oferta;
         p.espera = 0.5;
         for mut h in &mut heroe {
             h.energia = 100.0;
         }
     }
+    if g.fin && c == 500 {
+        (p.victoria, p.t_final) = (true, Some(0.0));
+    }
     if c == 50 || (c > 100 && c.is_multiple_of(40)) {
-        let ruta = format!("{}/{}{}_{c:04}.png", g.carpeta, g.heroe, g.oleada);
+        let ruta = format!("{}/{}-{}{}_{c:04}.png", g.carpeta, g.heroe, g.oleada, if g.oferta { "of" } else { "" });
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(ruta));
     }
-    if c > 1130 {
+    if c > if g.oferta { 150 } else { 900 } {
         salir.write(AppExit::Success);
     }
 }
@@ -144,27 +156,27 @@ use KeyCode::*;
 /// (cuadro, tecla, cuadros que se mantiene).
 const TECLAS: &[(u32, KeyCode, u32)] = &[
     (30, ArrowRight, 3),
-    (40, ArrowRight, 3),
-    (80, ArrowLeft, 3),
-    (120, Enter, 3),
-    (150, KeyW, 60),
-    (230, KeyJ, 3),
-    (250, KeyJ, 3),
-    (300, Space, 3),
-    (340, ShiftLeft, 40),
-    (400, Tab, 3),
-    (430, KeyK, 3),
+    (60, Enter, 3), // Aprender a jugar: es la fila inicial sin registro.
+    (90, KeyW, 90),
+    (330, KeyJ, 3),
+    (365, KeyJ, 3),
+    (400, KeyJ, 3),
+    (434, KeyK, 3),
     (520, Escape, 3),
-    (550, Enter, 3),
-    (580, Escape, 3),
-    (600, ArrowDown, 3),
-    (620, Enter, 3),
-    (700, ArrowDown, 3),
-    (720, ArrowDown, 3),
-    (740, ArrowDown, 3),
+    (550, ArrowDown, 3),
+    (560, Enter, 3), // Opciones.
+    (590, ArrowDown, 3),
+    (600, ArrowLeft, 3),
+    (640, Escape, 3),
+    (670, ArrowUp, 3),
+    (680, Enter, 3), // Salir al menú.
+    (720, ArrowUp, 3),
+    (730, ArrowRight, 3), // Dificultad.
+    (740, ArrowUp, 3),
+    (750, ArrowRight, 3), // Rival.
     (780, Enter, 3),
 ];
-const FOTOS: &[u32] = &[70, 110, 200, 236, 360, 440, 535, 565, 610, 690, 770];
+const FOTOS: &[u32] = &[50, 170, 260, 336, 440, 535, 620, 655, 765, 1010];
 
 fn teclear(g: Res<Guion>, ventana: Single<Entity, With<bevy::window::PrimaryWindow>>, mut salida: MessageWriter<KeyboardInput>) {
     if !g.teclas {

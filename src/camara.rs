@@ -17,11 +17,13 @@ pub struct Camara {
     pub foco: Vec3,
     dist: f32,
     temblor: f32,
+    /// De 0 a 1, según las opciones.
+    pub sacudida: f32,
 }
 
 impl Camara {
     pub fn temblar(&mut self, n: f32) {
-        self.temblor = self.temblor.max(n);
+        self.temblor = self.temblor.max(n * self.sacudida);
     }
     pub fn frente(&self) -> Vec3 {
         direccion(self.giro)
@@ -70,7 +72,7 @@ fn crear(mut commands: Commands) {
             ..default()
         },
         Transform::from_xyz(0.0, 3.0, 8.0),
-        Camara { giro: std::f32::consts::PI, inclina: 0.3, foco: Vec3::Y, dist: 6.0, temblor: 0.0 },
+        Camara { giro: std::f32::consts::PI, inclina: 0.3, foco: Vec3::Y, dist: 6.0, temblor: 0.0, sacudida: 1.0 },
     ))
     // Luz de relleno: sin ella los héroes se ven negros por la espalda.
     .with_child((

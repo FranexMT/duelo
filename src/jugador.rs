@@ -7,6 +7,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use crate::actor::*;
 use crate::camara::{Camara, Fijado};
 use crate::partida::*;
+use crate::registro::Opciones;
 
 pub struct JugadorPlugin;
 
@@ -23,6 +24,7 @@ fn atrapar(mut c: Single<&mut CursorOptions, With<PrimaryWindow>>, si: bool) {
     c.grab_mode = if si { CursorGrabMode::Locked } else { CursorGrabMode::None };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mirar(
     raton: Res<AccumulatedMouseMotion>,
     teclas: Res<ButtonInput<KeyCode>>,
@@ -30,6 +32,7 @@ fn mirar(
     real: Res<Time<Real>>,
     fijado: Res<Fijado>,
     partida: Res<Partida>,
+    opciones: Res<Opciones>,
     mut c: Single<&mut Camara>,
 ) {
     if partida.automatico {
@@ -37,10 +40,14 @@ fn mirar(
     }
     let dt = real.delta_secs();
     let eje = |a, b| teclas.pressed(b) as i32 as f32 - teclas.pressed(a) as i32 as f32;
-    let mut d = raton.delta * 0.0032;
+    let sensible = opciones.sensibilidad as f32 / 5.0;
+    let mut d = raton.delta * 0.0032 * sensible;
     d += Vec2::new(eje(KeyCode::ArrowLeft, KeyCode::ArrowRight), eje(KeyCode::ArrowUp, KeyCode::ArrowDown)) * dt * 2.4;
     for m in &mandos {
-        d += m.right_stick() * Vec2::new(1.0, -1.0) * dt * 3.2;
+        d += m.right_stick() * Vec2::new(1.0, -1.0) * dt * 3.2 * sensible;
+    }
+    if opciones.invertir {
+        d.y = -d.y;
     }
     if fijado.0.is_none() {
         c.giro -= d.x;

@@ -23,6 +23,8 @@ pub struct Pulso {
     /// Momento de un tiempo reciente y su número de orden.
     pub momento: f64,
     pub numero: i64,
+    /// Cuál de cada cuatro tiempos parece abrir el compás (resto de `numero` entre 4).
+    pub primero: i64,
     pub periodo: f64,
     /// Cuánto destacan los tiempos sobre el resto; el ruido da 1.7.
     pub claridad: f32,
@@ -37,6 +39,14 @@ pub struct Analizador {
     previa: [f32; BANDAS],
     tope: f32,
     ataques: VecDeque<f32>,
+    /// Golpe de bajo y cambio de notas en cada cuadro: delatan el inicio del compás.
+    graves: VecDeque<(f32, f32)>,
+    /// Nivel de referencia que se olvida despacio: distingue estrofa de estribillo.
+    techo: f32,
+    /// Votos acumulados por cada resto entre 4 y último tiempo votado.
+    votos: [f32; 4],
+    votado: i64,
+    contados: u32,
     cuadros: u64,
     pulso: Option<Pulso>,
     /// Análisis seguidos que contradicen el pulso actual.
@@ -60,6 +70,11 @@ impl Default for Analizador {
             previa: [0.0; BANDAS],
             tope: 1e-3,
             ataques: VecDeque::new(),
+            graves: VecDeque::new(),
+            techo: 1e-5,
+            votos: [0.0; 4],
+            votado: i64::MIN,
+            contados: 0,
             cuadros: 0,
             pulso: None,
             dudas: 0,
@@ -96,10 +111,12 @@ impl Analizador {
         self.silencio = if rms < 1e-5 { self.silencio + 1.0 / FPS } else { 0.0 };
         // Se normaliza por el nivel reciente: da igual el volumen del reproductor.
         self.tope = (self.tope * 0.997).max(rms).max(1e-5);
-        self.energia += (rms / self.tope - self.energia) * 0.04;
+        self.techo = (self.techo * 0.9997).max(self.tope * 0.8).max(1e-5);
+        self.energia += ((rms / self.techo).min(1.0) - self.energia) * 0.015;
         fft(&mut re, &mut im);
         let mut flujo = 0.0;
         let mut bajo = 0.0;
+        let (mut grave, mut cambio) = (0.0, 0.0);
         for b in 0..BANDAS {
             let (i, j) = (self.cortes[b], self.cortes[b + 1].max(self.cortes[b] + 1));
             let m = (i..j).map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt()).sum::<f32>() / (j - i) as f32;
@@ -110,16 +127,62 @@ impl Analizador {
             if b < 7 {
                 bajo += l / 7.0;
             }
+            if b < 4 {
+                grave += (l - self.previa[b]).max(0.0);
+            } else if b < 16 {
+                cambio += (l - self.previa[b]).abs();
+            }
             self.previa[b] = l;
         }
         self.bajo += ((bajo / 3.5).min(1.0) - self.bajo) * 0.4;
         self.ataques.push_back(flujo);
+        self.graves.push_back((grave, cambio));
         if self.ataques.len() > MEMORIA {
             self.ataques.pop_front();
+            self.graves.pop_front();
         }
         self.cuadros += 1;
         if self.cuadros.is_multiple_of(CADA) && self.ataques.len() as f32 > FPS * 2.8 {
             self.estimar();
+            self.votar();
+        }
+    }
+
+    /// El primer tiempo suele llevar el bombo más fuerte y el cambio de acorde.
+    fn votar(&mut self) {
+        let Some(p) = self.pulso.filter(|p| p.fiable()) else {
+            self.votado = i64::MIN;
+            return;
+        };
+        let total = self.graves.len() as i64;
+        let cuadro_de = |n: i64| {
+            let t = p.momento + (n - p.numero) as f64 * p.periodo;
+            // El centro de la ventana de análisis va medio tramo por detrás.
+            (t * HZ as f64 - N as f64 / 2.0) / SALTO as f64 - (self.cuadros as i64 - total) as f64
+        };
+        // Solo tiempos ya oídos enteros.
+        let ultimo = p.numero + ((total as f64 - 6.0 - cuadro_de(p.numero)) / (p.periodo * FPS as f64)).floor() as i64;
+        let desde = if self.votado == i64::MIN { ultimo - 7 } else { self.votado + 1 };
+        for n in desde..=ultimo {
+            let c = cuadro_de(n).round() as i64;
+            let maximo = |f: fn(&(f32, f32)) -> f32| {
+                (c - 3..=c + 4).filter_map(|i| self.graves.get(usize::try_from(i).ok()?)).map(f).fold(0.0, f32::max)
+            };
+            let v = maximo(|g| g.0) + 0.35 * maximo(|g| g.1);
+            for x in &mut self.votos {
+                *x *= 0.993;
+            }
+            self.votos[n.rem_euclid(4) as usize] += v;
+            self.contados += 1;
+        }
+        self.votado = ultimo.max(self.votado);
+        let mejor = (0..4).max_by(|&a, &b| self.votos[a].total_cmp(&self.votos[b])).unwrap() as i64;
+        // Al principio decide deprisa; después no cambia por una diferencia mínima.
+        let ventaja = if self.contados < 24 { 1.0 } else { 1.06 };
+        if self.votos[mejor as usize] > self.votos[p.primero.rem_euclid(4) as usize] * ventaja
+            && let Some(p) = &mut self.pulso
+        {
+            p.primero = mejor;
         }
     }
 
@@ -219,7 +282,7 @@ impl Analizador {
         let cuadro = self.cuadros as f64 - 1.0 - (1.0 + fase + RETRASO) as f64;
         let momento = (cuadro * SALTO as f64 + N as f64 / 2.0) / HZ as f64;
         let Some(p) = &mut self.pulso else {
-            self.pulso = Some(Pulso { momento, numero: 0, periodo, claridad, firmeza: 0 });
+            self.pulso = Some(Pulso { momento, numero: 0, primero: 0, periodo, claridad, firmeza: 0 });
             return;
         };
         p.claridad += (claridad - p.claridad) * 0.3;
@@ -239,7 +302,8 @@ impl Analizador {
             p.firmeza = p.firmeza.saturating_sub(1);
             if self.dudas >= 5 {
                 self.dudas = 0;
-                *p = Pulso { momento, numero: p.numero + pasan as i64, periodo, claridad, firmeza: 0 };
+                *p = Pulso { momento, numero: p.numero + pasan as i64, primero: p.primero, periodo, claridad, firmeza: 0 };
+                (self.votos, self.contados) = ([0.0; 4], 0);
             }
         }
     }

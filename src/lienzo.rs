@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::camara::Camara;
 use crate::partida::Pantalla;
+use crate::registro::Opciones;
 
 const CUADROS_POR_SEGUNDO: f64 = 90.0;
 /// Fracción de la ventana que se dibuja en cada nivel.
@@ -19,6 +20,9 @@ pub struct Lienzo {
     pub nivel: usize,
     suma: f32,
     cuadros: u32,
+    /// Segundos seguidos sin problemas y cuántos hacen falta para probar a subir.
+    bien: u32,
+    prueba: u32,
 }
 
 impl Lienzo {
@@ -82,8 +86,9 @@ fn medir_ventana(
     }
 }
 
-/// Baja un nivel cuando durante un segundo los cuadros tardan más de lo previsto.
-fn vigilar(real: Res<Time<Real>>, mut l: ResMut<Lienzo>) {
+/// Baja un nivel cuando durante un segundo los cuadros tardan más de lo previsto,
+/// y cada cierto tiempo sin problemas prueba a subirlo.
+fn vigilar(real: Res<Time<Real>>, o: Res<Opciones>, mut l: ResMut<Lienzo>) {
     let dt = real.delta_secs();
     // Un parón suelto no dice nada de la gráfica.
     if dt > 0.12 {
@@ -95,8 +100,21 @@ fn vigilar(real: Res<Time<Real>>, mut l: ResMut<Lienzo>) {
         return;
     }
     let media = l.suma / l.cuadros as f32;
-    if media > 1.15 / CUADROS_POR_SEGUNDO as f32 && l.nivel + 1 < ESCALAS.len() {
-        l.nivel += 1;
+    if o.calidad > 0 {
+        l.nivel = [0, 0, 2, 3][o.calidad as usize];
+    } else if media > 1.15 / CUADROS_POR_SEGUNDO as f32 {
+        if l.nivel + 1 < ESCALAS.len() {
+            l.nivel += 1;
+        }
+        // Si acababa de subir, no daba para tanto: tardará más en volver a probar.
+        l.prueba = if l.bien < 4 { (l.prueba * 2).min(300) } else { l.prueba }.max(15);
+        l.bien = 0;
+    } else {
+        l.bien += 1;
+        if l.nivel > 0 && l.bien >= l.prueba.max(15) {
+            l.nivel -= 1;
+            l.bien = 0;
+        }
     }
     (l.suma, l.cuadros) = (0.0, 0);
 }

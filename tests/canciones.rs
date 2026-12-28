@@ -30,6 +30,7 @@ fn medir(r: &std::path::Path) -> (String, [f32; 4]) {
     let mut previo: Option<f64> = None;
     let mut t = 0.0;
     let mut vistos: Vec<(i32, u32)> = Vec::new();
+    let (mut niveles, mut primeros, mut cambios) = ([0u32; 3], None, 0);
     for trozo in v.chunks(HZ as usize / 4) {
         a.alimentar(trozo);
         t += 0.25;
@@ -39,6 +40,10 @@ fn medir(r: &std::path::Path) -> (String, [f32; 4]) {
             continue;
         };
         fiables += 1.0;
+        niveles[(a.energia > 0.38) as usize + (a.energia > 0.66) as usize] += 1;
+        if t > 15.0 && primeros.replace(p.primero).is_some_and(|x| x != p.primero) {
+            cambios += 1;
+        }
         if primero > 59.0 {
             primero = t;
         }
@@ -57,5 +62,5 @@ fn medir(r: &std::path::Path) -> (String, [f32; 4]) {
     }
     let c = a.pulso().map_or(0.0, |p| p.claridad);
     let m = [fiables / total, if fiables > 0.0 { buenos / fiables } else { 0.0 }, primero, saltos];
-    (format!("{nombre:>7}: fiable {:>3.0} %, bien {:>3.0} %, desde {primero:>4.1} s, saltos {saltos}, claridad {c:.1}, {vistos:?}", m[0] * 100.0, m[1] * 100.0), m)
+    (format!("{nombre:>7}: fiable {:>3.0} %, bien {:>3.0} %, desde {primero:>4.1} s, saltos {saltos}, claridad {c:.1}, niveles {niveles:?}, cambios de acento {cambios}, {vistos:?}", m[0] * 100.0, m[1] * 100.0), m)
 }

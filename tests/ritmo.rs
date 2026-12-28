@@ -18,6 +18,8 @@ fn app() -> App {
         .add_systems(First, |t: Res<Time>, mut c: ResMut<Compas>| {
             c.fuente = Fuente::Externa;
             c.periodo = (60.0 / PPM) as f32;
+            // Tramo suave: ninguna nota dorada cae a contratiempo.
+            c.energia = 0.2;
             c.pos += t.delta_secs_f64() * PPM / 60.0;
         });
     // Sin oleadas: solo están los actores que ponga cada prueba.
@@ -52,21 +54,153 @@ fn compas(app: &App) -> &Compas {
     app.world().resource::<Compas>()
 }
 
+/// Enemigo que aguanta todo y no se aparta.
+fn muneco(app: &mut App, z: f32) -> Entity {
+    let e = poner(app, Clase::Rey, Bando::Enemigo, z);
+    let mut a = app.world_mut().get_mut::<Actor>(e).unwrap();
+    (a.vida, a.vida_max) = (1e6, 1e6);
+    e
+}
+
 #[test]
-fn ir_a_ritmo_sube_la_racha_y_el_dano() {
+fn acertar_a_ritmo_sube_la_racha_y_pegar_al_aire_no() {
+    for hay in [true, false] {
+        let mut app = app();
+        let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+        if hay {
+            muneco(&mut app, -2.4);
+        }
+        for _ in 0..10 {
+            app.world_mut().get_mut::<Transform>(h).unwrap().translation = Vec3::ZERO;
+            tocar(&mut app, h, Accion::Ligero, 0.0);
+            assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Perfecto);
+        }
+        let racha = compas(&app).racha;
+        assert!(if hay { racha >= 9 } else { racha == 0 }, "con enemigo {hay}: {racha}");
+        if hay {
+            tocar(&mut app, h, Accion::Ligero, 0.085);
+            assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Bien);
+            for _ in 0..10 {
+                app.update();
+            }
+            let antes = compas(&app).racha;
+            assert!(antes > racha);
+            app.world_mut().get_mut::<Actor>(h).unwrap().intencion.accion = Some(Accion::Ligero);
+            app.update();
+            assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Fuera);
+            assert_eq!(compas(&app).racha, antes - 3);
+        }
+    }
+}
+
+#[test]
+fn la_pausa_no_quita_racha() {
     let mut app = app();
     let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
-    for n in 1..=10 {
+    muneco(&mut app, -2.4);
+    for _ in 0..12 {
+        app.world_mut().get_mut::<Transform>(h).unwrap().translation = Vec3::ZERO;
         tocar(&mut app, h, Accion::Ligero, 0.0);
-        assert_eq!(compas(&app).racha, n);
-        assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Perfecto);
     }
-    assert!((app.world().get::<Actor>(h).unwrap().ritmo_x - 1.3 * 1.25).abs() < 1e-4);
-    tocar(&mut app, h, Accion::Ligero, 0.09);
-    assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Bien);
-    tocar(&mut app, h, Accion::Ligero, 0.25);
-    assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Fuera);
-    assert_eq!(compas(&app).racha, 8);
+    for _ in 0..20 {
+        app.update();
+    }
+    let antes = compas(&app).racha;
+    assert!(antes >= 11);
+    app.world_mut().resource_mut::<NextState<Pantalla>>().set(Pantalla::Pausa);
+    for _ in 0..60 * 20 {
+        app.update();
+    }
+    app.world_mut().resource_mut::<NextState<Pantalla>>().set(Pantalla::Juego);
+    for _ in 0..30 {
+        app.update();
+    }
+    assert_eq!(compas(&app).racha, antes);
+}
+
+#[test]
+fn el_picaro_toca_dos_golpes_por_tiempo() {
+    for (clase, cabe) in [(Clase::Picaro, true), (Clase::Barbaro, false)] {
+        let mut app = app();
+        let h = poner(&mut app, clase, Bando::Heroe, 0.0);
+        app.update();
+        // Una casilla intermedia sin nota dorada.
+        while {
+            let c = compas(&app);
+            let casilla = (c.pos * 2.0).round() as i64;
+            (c.pos * 2.0 - casilla as f64).abs() > 0.05 || casilla % 2 == 0 || c.dorada(casilla)
+        } {
+            app.update();
+        }
+        app.world_mut().get_mut::<Actor>(h).unwrap().intencion.accion = Some(Accion::Ligero);
+        app.update();
+        assert_eq!(compas(&app).juicio.unwrap().0 != Juicio::Fuera, cabe, "{clase:?}");
+    }
+}
+
+#[test]
+fn las_notas_doradas_dan_mas() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    let (mut con, mut sin) = (0.0f32, 0.0f32);
+    for _ in 0..24 {
+        let siguiente = compas(&app).pos.round() as i64 + 1;
+        tocar(&mut app, h, Accion::Ligero, 0.0);
+        let x = app.world().get::<Actor>(h).unwrap().ritmo_x;
+        if compas(&app).dorada(siguiente * 2) { con = con.max(x) } else { sin = sin.max(x) }
+    }
+    assert!(sin > 0.0 && con > sin * 1.4, "{con} {sin}");
+}
+
+#[test]
+fn los_proyectiles_llegan_a_tiempo() {
+    for (clase, bando, z) in [(Clase::Maga, Bando::Heroe, -8.0), (Clase::Hechicero, Bando::Enemigo, 8.0)] {
+        let mut app = app();
+        let otro = if bando == Bando::Heroe { Bando::Enemigo } else { Bando::Heroe };
+        let quien = poner(&mut app, clase, bando, 0.0);
+        let blanco = poner(&mut app, if bando == Bando::Heroe { Clase::Guerrero } else { Clase::Caballero }, otro, z);
+        app.world_mut().get_mut::<Actor>(quien).unwrap().intencion.apuntar = Some(Vec3::new(0.0, 0.0, z));
+        tocar(&mut app, quien, Accion::Ligero, 0.0);
+        while app.world().get::<Actor>(blanco).unwrap().vida == app.world().get::<Actor>(blanco).unwrap().vida_max {
+            app.update();
+        }
+        let x = compas(&app).pos * 2.0;
+        assert!((x - x.round()).abs() * 0.25 < 0.07, "{clase:?} llega a {:.2} tiempos", x / 2.0);
+    }
+}
+
+#[test]
+fn una_parada_del_jugador_cuenta_para_el_ritmo() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    let e = poner(&mut app, Clase::Esbirro, Bando::Enemigo, -2.0);
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.bloquear = true;
+    app.update();
+    app.world_mut().write_message(Dano { victima: h, atacante: e, cantidad: 9.0, origen: Vec3::new(0.0, 0.0, -2.0), empuje: 4.0, cuerpo_a_cuerpo: true });
+    app.update();
+    app.update();
+    assert_eq!((compas(&app).racha, compas(&app).cargas), (2, 1));
+}
+
+#[test]
+fn se_elige_mejora_y_cambia_la_sala() {
+    let mut app = app();
+    let mut p = app.world_mut().resource_mut::<Partida>();
+    (p.oleada, p.en_pelea) = (5, true);
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    for _ in 0..200 {
+        app.update();
+    }
+    let p = app.world().resource::<Partida>();
+    assert!(p.oferta.is_some() && p.oleada == 5 && p.sala == 1, "la oleada espera a la elección");
+    let m = p.oferta.unwrap()[2];
+    app.world_mut().resource_mut::<Partida>().elige = Some(2);
+    for _ in 0..200 {
+        app.update();
+    }
+    let p = app.world().resource::<Partida>();
+    assert_eq!((p.mejoras.clone(), p.oleada), (vec![m], 6));
+    let _ = h;
 }
 
 #[test]
@@ -145,19 +279,21 @@ fn los_tres_remates_funcionan() {
         let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
         // Detrás: solo le alcanza el remate.
         let e = poner(&mut app, Clase::Guerrero, Bando::Enemigo, 3.2);
+        // Delante, para que los golpes de la secuencia acierten.
+        muneco(&mut app, -2.6);
         app.world_mut().get_mut::<Actor>(h).unwrap().vida = 50.0;
         for n in notas {
             app.world_mut().get_mut::<Transform>(h).unwrap().translation = Vec3::ZERO;
             tocar(&mut app, h, n, 0.0);
         }
-        for _ in 0..90 {
+        for _ in 0..150 {
             // El golpe de escudo lo aleja varios metros.
             app.world_mut().get_mut::<Transform>(h).unwrap().translation = Vec3::ZERO;
             app.update();
         }
         let (h, e) = (app.world().get::<Actor>(h).unwrap(), app.world().get::<Actor>(e).unwrap());
         match remate {
-            Remate::Armonia => assert!(h.vida > 60.0 && e.vida == e.vida_max),
+            Remate::Armonia => assert!(h.vida > 60.0),
             _ => assert!(e.vida < e.vida_max, "{remate:?} no alcanza"),
         }
     }

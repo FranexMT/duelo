@@ -12,10 +12,13 @@ pub enum Clase {
     Guerrero,
     Hechicero,
     Rey,
+    Bomba,
+    Tambor,
+    Nigromante,
 }
 
 pub const HEROES: [Clase; 4] = [Clase::Caballero, Clase::Barbaro, Clase::Picaro, Clase::Maga];
-pub const TODAS: [Clase; 9] = [
+pub const TODAS: [Clase; 12] = [
     Clase::Caballero,
     Clase::Barbaro,
     Clase::Picaro,
@@ -25,6 +28,9 @@ pub const TODAS: [Clase; 9] = [
     Clase::Guerrero,
     Clase::Hechicero,
     Clase::Rey,
+    Clase::Bomba,
+    Clase::Tambor,
+    Clase::Nigromante,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +46,12 @@ pub enum Efecto {
     Meteoro,
     /// Llama a dos esbirros.
     Invocar,
+    /// Varios meteoros en cascada, uno por tiempo.
+    Lluvia(u8),
+    /// Estalla y muere.
+    Reventar,
+    /// Cura a los aliados cercanos.
+    Arenga,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,9 +121,17 @@ pub struct Ficha {
     pub distancia: bool,
     /// De 0 a 1: probabilidad de que la IA se defienda y encadene.
     pub habilidad: f32,
+    /// Toca dos golpes por tiempo.
+    pub doble: bool,
+    /// Iguala a los héroes: a ritmo todos pegan las mismas veces.
+    pub ritmo_x: f32,
 }
 
 impl Clase {
+    pub fn es_jefe(self) -> bool {
+        matches!(self, Clase::Rey | Clase::Nigromante)
+    }
+
     pub fn es_esqueleto(self) -> bool {
         self as u8 >= Clase::Esbirro as u8
     }
@@ -127,6 +147,9 @@ impl Clase {
             Clase::Guerrero => &GUERRERO,
             Clase::Hechicero => &HECHICERO,
             Clase::Rey => &REY,
+            Clase::Bomba => &BOMBA,
+            Clase::Tambor => &TAMBOR,
+            Clase::Nigromante => &NIGROMANTE,
         }
     }
 }
@@ -157,6 +180,8 @@ static CABALLERO: Ficha = Ficha {
     aplomo: 0.0,
     distancia: false,
     habilidad: 0.75,
+    doble: false,
+    ritmo_x: 1.15,
 };
 
 static BARBARO: Ficha = Ficha {
@@ -185,6 +210,8 @@ static BARBARO: Ficha = Ficha {
     aplomo: 0.0,
     distancia: false,
     habilidad: 0.6,
+    doble: false,
+    ritmo_x: 0.72,
 };
 
 static PICARO: Ficha = Ficha {
@@ -214,6 +241,8 @@ static PICARO: Ficha = Ficha {
     aplomo: 0.0,
     distancia: false,
     habilidad: 0.85,
+    doble: true,
+    ritmo_x: 1.18,
 };
 
 static MAGA: Ficha = Ficha {
@@ -242,9 +271,11 @@ static MAGA: Ficha = Ficha {
     aplomo: 0.0,
     distancia: true,
     habilidad: 0.65,
+    doble: false,
+    ritmo_x: 1.08,
 };
 
-static ESBIRRO: Ficha = Ficha {
+const ESBIRRO: Ficha = Ficha {
     nombre: "Esbirro",
     lema: "",
     arma: "",
@@ -266,6 +297,8 @@ static ESBIRRO: Ficha = Ficha {
     aplomo: 0.0,
     distancia: false,
     habilidad: 0.0,
+    doble: false,
+    ritmo_x: 1.0,
 };
 
 static ACECHADOR: Ficha = Ficha {
@@ -293,6 +326,8 @@ static ACECHADOR: Ficha = Ficha {
     aplomo: 0.0,
     distancia: false,
     habilidad: 0.35,
+    doble: false,
+    ritmo_x: 1.0,
 };
 
 static GUERRERO: Ficha = Ficha {
@@ -320,9 +355,11 @@ static GUERRERO: Ficha = Ficha {
     aplomo: 45.0,
     distancia: false,
     habilidad: 0.5,
+    doble: false,
+    ritmo_x: 1.0,
 };
 
-static HECHICERO: Ficha = Ficha {
+const HECHICERO: Ficha = Ficha {
     nombre: "Hechicero",
     lema: "",
     arma: "",
@@ -344,6 +381,8 @@ static HECHICERO: Ficha = Ficha {
     aplomo: 0.0,
     distancia: true,
     habilidad: 0.2,
+    doble: false,
+    ritmo_x: 1.0,
 };
 
 static REY: Ficha = Ficha {
@@ -371,7 +410,62 @@ static REY: Ficha = Ficha {
     aplomo: 190.0,
     distancia: false,
     habilidad: 0.0,
+    doble: false,
+    ritmo_x: 1.0,
 };
 
 pub static INVOCACION: Ataque =
     Ataque { anim: "Taunt_Longer", vel: 1.4, desde: 1.2, hasta: 1.3, corte: 2.6, avance: 0.0, efecto: Efecto::Invocar, firme: true, ..BASE };
+
+/// Lo usa el rey herido.
+pub static CATACLISMO: Ataque = Ataque { anim: "Taunt_Longer", vel: 1.5, desde: 1.2, hasta: 1.3, corte: 2.2, dano: 20.0, alcance: 2.6, avance: 0.0, empuje: 7.0, efecto: Efecto::Lluvia(6), firme: true, ..BASE };
+
+static BOMBA: Ficha = Ficha {
+    nombre: "Bomba",
+    modelo: "modelos/Skeleton_Minion.glb",
+    escala: 0.72,
+    radio: 0.42,
+    vida: 32.0,
+    velocidad: 5.4,
+    color: [1.0, 0.35, 0.05],
+    armas: &[],
+    filo: 0.0,
+    ligeros: &[Ataque { anim: "Taunt", vel: 1.0, desde: 0.95, hasta: 1.0, corte: 1.2, dano: 24.0, alcance: 2.9, arco: 180.0, empuje: 9.0, avance: 0.0, efecto: Efecto::Reventar, firme: true, ..BASE }],
+    fuerte: Ataque { anim: "Taunt", vel: 1.0, desde: 0.95, hasta: 1.0, corte: 1.2, dano: 24.0, alcance: 2.9, arco: 180.0, empuje: 9.0, avance: 0.0, efecto: Efecto::Reventar, firme: true, ..BASE },
+    habilidad: 0.0,
+    ..ESBIRRO
+};
+
+static TAMBOR: Ficha = Ficha {
+    nombre: "Heraldo",
+    modelo: "modelos/Skeleton_Rogue.glb",
+    escala: 1.02,
+    vida: 75.0,
+    velocidad: 3.6,
+    color: [0.2, 1.0, 0.75],
+    armas: &[("handslot.l", "armas/Skeleton_Shield_Large_A.gltf")],
+    filo: 0.0,
+    ligeros: &[Ataque { anim: "Taunt", vel: 0.9, desde: 0.9, hasta: 0.95, corte: 1.6, alcance: 9.0, avance: 0.0, efecto: Efecto::Arenga, ..BASE }],
+    fuerte: Ataque { anim: "Taunt", vel: 0.9, desde: 0.9, hasta: 0.95, corte: 1.6, alcance: 9.0, avance: 0.0, efecto: Efecto::Arenga, ..BASE },
+    distancia: true,
+    habilidad: 0.0,
+    ..ESBIRRO
+};
+
+static NIGROMANTE: Ficha = Ficha {
+    nombre: "Morwen, el Nigromante",
+    escala: 1.7,
+    radio: 0.9,
+    vida: 720.0,
+    velocidad: 3.7,
+    color: [0.65, 0.15, 1.0],
+    ligeros: &[
+        Ataque { anim: "Spellcast_Shoot", vel: 0.6, desde: 0.28, hasta: 0.32, corte: 0.7, dano: 15.0, avance: 0.0, efecto: Efecto::Proyectil { vel: 11.0, radio: 0.6 }, ..BASE },
+        Ataque { anim: "Spellcast_Shoot", vel: 0.6, desde: 0.28, hasta: 0.32, corte: 0.7, dano: 15.0, avance: 0.0, efecto: Efecto::Proyectil { vel: 11.0, radio: 0.6 }, ..BASE },
+        Ataque { anim: "Spellcast_Shoot", vel: 0.6, desde: 0.28, hasta: 0.32, corte: 0.95, dano: 18.0, avance: 0.0, efecto: Efecto::Proyectil { vel: 14.0, radio: 0.6 }, ..BASE },
+    ],
+    fuerte: Ataque { anim: "Spellcast_Raise", vel: 0.9, desde: 0.8, hasta: 0.85, corte: 1.8, dano: 20.0, alcance: 2.6, avance: 0.0, empuje: 6.0, efecto: Efecto::Lluvia(4), firme: true, ..BASE },
+    aplomo: 140.0,
+    habilidad: 0.8,
+    ..HECHICERO
+};

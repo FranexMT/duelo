@@ -15,6 +15,7 @@ use crate::camara::Camara;
 use crate::compas::{Compas, Juicio, RADIO_ESTALLIDO, RANGOS, Remate};
 use crate::datos::Efecto;
 use crate::partida::{DePartida, Pantalla, Simulacion};
+use crate::registro::Opciones;
 
 #[derive(Resource)]
 struct Taller {
@@ -156,6 +157,8 @@ struct Pincel<'a, 'w, 's> {
     taller: &'a mut Taller,
     mats: &'a mut Assets<StandardMaterial>,
     azar: &'a mut Azar,
+    /// Luces y fogonazos permitidos por las opciones.
+    destellos: bool,
 }
 
 impl Pincel<'_, '_, '_> {
@@ -209,6 +212,9 @@ impl Pincel<'_, '_, '_> {
     }
 
     fn luz(&mut self, pos: Vec3, color: [f32; 3], fuerza: f32, dura: f32) {
+        if !self.destellos {
+            return;
+        }
         self.commands.spawn((
             PointLight { color: Color::linear_rgb(color[0], color[1], color[2]), intensity: fuerza, range: 14.0, ..default() },
             Transform::from_translation(pos),
@@ -230,6 +236,7 @@ pub const COLOR_RANGO: [[f32; 3]; 6] =
 
 #[allow(clippy::too_many_arguments)]
 fn reaccionar(
+    opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -242,19 +249,22 @@ fn reaccionar(
 ) {
     let mira = camara.1.rotation;
     let cam = &mut camara.0;
-    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar };
+    cam.sacudida = opciones.temblor as f32 * 0.5;
+    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
     for s in sucesos.read() {
         match *s {
             Suceso::Impacto { pos, dir, dano, color, victima, a_heroe } => {
                 let k = (dano / 40.0).clamp(0.25, 2.5);
                 p.chispas(pos, dir, (8.0 + k * 12.0) as usize, 6.0 + k * 3.0, 0.07 + k * 0.02, color);
                 p.onda(pos, 0.15, 0.7 + k * 0.7, 0.2, color, 0.9, false, mira);
-                p.onda(pos, 0.5 + k * 0.3, 0.1, 0.12, [1.0, 1.0, 1.0], 0.9, true, mira);
+                if p.destellos {
+                    p.onda(pos, 0.5 + k * 0.3, 0.1, 0.12, [1.0, 1.0, 1.0], 0.9, true, mira);
+                }
                 p.luz(pos, color, 160_000.0 * k, 0.16);
                 cam.temblar(if a_heroe { 0.22 } else { 0.07 + 0.09 * k });
                 ritmo.pausa = ritmo.pausa.max(0.03 + 0.035 * k);
                 if let Ok(mut piel) = pieles.get_mut(victima) {
-                    piel.destello = 1.0;
+                    piel.destello = if p.destellos { 1.0 } else { 0.4 };
                     piel.color = if a_heroe { LinearRgba::rgb(1.1, 0.06, 0.04) } else { LinearRgba::rgb(1.6, 1.4, 1.2) };
                 }
             }
@@ -264,7 +274,7 @@ fn reaccionar(
                 cam.temblar(0.1);
                 ritmo.pausa = ritmo.pausa.max(0.04);
             }
-            Suceso::Parada { pos } => {
+            Suceso::Parada { pos, .. } => {
                 p.chispas(pos, Vec3::Y, 40, 10.0, 0.09, ORO);
                 p.onda(pos, 0.2, 2.8, 0.35, ORO, 1.0, false, mira);
                 p.luz(pos, ORO, 900_000.0, 0.3);
@@ -277,7 +287,7 @@ fn reaccionar(
                 p.onda(pos, 0.2, 2.2, 0.3, [1.0, 0.25, 0.2], 0.9, false, mira);
                 cam.temblar(0.35);
             }
-            Suceso::EsquivaPerfecta { pos } => {
+            Suceso::EsquivaPerfecta { pos, .. } => {
                 p.onda(pos, 0.3, 2.4, 0.4, ACERO, 0.7, false, mira);
                 p.chispas(pos, Vec3::Y, 16, 5.0, 0.06, ACERO);
                 ritmo.lento = 0.7;
@@ -342,7 +352,7 @@ fn reaccionar(
                     let falta = (1.0 - compas.error() / compas.periodo) * compas.periodo;
                     p.onda(pos + Vec3::Y * 0.12, RADIO_ESTALLIDO, 0.3, falta, COLOR_RANGO[compas.rango()], -0.9, false, plano());
                 }
-                if clase == crate::datos::Clase::Rey || !clase.es_esqueleto() {
+                if clase.es_jefe() || !clase.es_esqueleto() {
                     p.onda(pos + Vec3::Y, 0.5, 9.0, 0.9, color, 1.0, false, mira);
                     p.luz(pos + Vec3::Y * 2.0, color, 4_000_000.0, 1.0);
                     ritmo.pausa = 0.2;
@@ -364,8 +374,18 @@ fn reaccionar(
             Suceso::Invocar { pos } => {
                 p.onda(pos + Vec3::Y, 0.5, 7.0, 0.7, [1.0, 0.18, 0.08], 0.8, false, plano());
             }
-            Suceso::Nota { pos, juicio } => {
+            Suceso::Arenga { pos } => {
+                let c = [0.2, 1.0, 0.75];
+                p.onda(pos + Vec3::Y * 0.12, 0.4, 9.0, 0.7, c, 0.7, false, plano());
+                p.chispas(pos + Vec3::Y * 1.5, Vec3::Y * 2.0, 22, 4.0, 0.07, c);
+            }
+            Suceso::Nota { pos, juicio, dorada } => {
                 let suelo = pos + Vec3::Y * 0.11;
+                if dorada {
+                    p.onda(suelo, 0.4, 3.2, 0.4, ORO, 1.0, false, plano());
+                    p.chispas(pos + Vec3::Y * 0.4, Vec3::Y * 2.5, 24, 6.0, 0.08, ORO);
+                    p.luz(pos + Vec3::Y, ORO, 500_000.0, 0.25);
+                }
                 match juicio {
                     Juicio::Perfecto => {
                         let c = COLOR_RANGO[compas.rango()];
@@ -380,7 +400,7 @@ fn reaccionar(
             }
             Suceso::Estallido { pos } => {
                 let c = COLOR_RANGO[compas.rango()];
-                p.onda(pos + Vec3::Y * 0.12, 0.3, RADIO_ESTALLIDO, 0.35, c, 1.0, false, plano());
+                p.onda(pos + Vec3::Y * 0.12, 0.3, RADIO_ESTALLIDO * compas.eco.sqrt(), 0.35, c, 1.0, false, plano());
                 p.onda(pos + Vec3::Y * 0.8, 0.2, 1.6, 0.2, c, 0.8, true, mira);
                 p.chispas(pos + Vec3::Y * 0.6, Vec3::Y, 28, 9.0, 0.1, c);
                 p.luz(pos + Vec3::Y, c, 900_000.0, 0.3);
@@ -422,6 +442,7 @@ fn seguir_actor(mut q: Query<(&Sigue, &mut Transform)>, actores: Query<&Transfor
 /// Un aro se cierra sobre el héroe en cada tiempo (al cerrarse, toca pegar) y una
 /// onda recorre el suelo en cada compás.
 fn latir(
+    opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -435,16 +456,22 @@ fn latir(
         return;
     }
     *ultimo = tiempo;
-    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar };
+    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
     let c = COLOR_RANGO[compas.rango()];
     let fuerza = 0.25 + 0.5 * compas.rango() as f32 / RANGOS.len() as f32;
     if let Ok((e, a)) = heroe.single()
         && a.vivo()
     {
+        // Dorado si el próximo tiempo vale doble; el contratiempo dorado lleva su propio aro.
+        let c = if compas.dorada((tiempo + 1) * 2) { ORO } else { c };
         let aro = p.onda(Vec3::Y * 0.1, 2.5, 0.8, compas.periodo, c, -(0.45 + fuerza * 0.5), false, plano());
         p.commands.entity(aro).insert(Sigue(e));
+        if compas.dorada(tiempo * 2 + 1) {
+            let aro = p.onda(Vec3::Y * 0.11, 1.9, 0.8, compas.periodo * 0.5, ORO, -1.0, false, plano());
+            p.commands.entity(aro).insert(Sigue(e));
+        }
     }
-    if tiempo.rem_euclid(4) == 0 {
+    if (tiempo - compas.acento).rem_euclid(4) == 0 {
         p.onda(Vec3::Y * 0.1, 1.0, 15.0, compas.periodo * 2.5, c, fuerza * compas.energia.max(0.3) * 0.6, false, plano());
     }
 }
@@ -531,6 +558,7 @@ fn vestir_proyectiles(
 /// Chispas que dejan atrás los proyectiles y los meteoros al caer.
 fn rastro(
     time: Res<Time>,
+    opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -542,7 +570,7 @@ fn rastro(
     if time.delta_secs() <= 0.0 {
         return;
     }
-    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar };
+    let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
     for (b, tf) in &proyectiles {
         if p.azar.prob(time.delta_secs() * 70.0) {
             p.chispas(tf.translation, -b.vel.normalize() * 0.5, 1, 2.0, 0.09 + b.radio * 0.08, b.color);
@@ -558,6 +586,7 @@ fn rastro(
 }
 
 fn vestir_meteoros(
+    opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -566,7 +595,7 @@ fn vestir_meteoros(
 ) {
     for (e, m, tf) in &nuevos {
         let color = if m.bando == Bando::Enemigo { [1.0, 0.15, 0.06] } else { m.color };
-        let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar };
+        let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
         let suelo = tf.translation + Vec3::Y * 0.1;
         p.onda(suelo, 0.2, m.radio, m.dura, color, -0.35, true, plano());
         p.onda(suelo, m.radio, m.radio, m.dura, color, -0.8, false, plano());

@@ -22,10 +22,13 @@ fn main() {
         }).set(AssetPlugin { file_path: carpeta_de_modelos(), ..default() }))
         .add_plugins((
             partida::Reglas,
+            registro::RegistroPlugin,
+            practica::PracticaPlugin,
             animacion::AnimacionPlugin,
             escenario::EscenarioPlugin,
             camara::CamaraPlugin,
             lienzo::LienzoPlugin,
+            entrada::EntradaPlugin,
             jugador::JugadorPlugin,
             efectos::EfectosPlugin,
             interfaz::InterfazPlugin,

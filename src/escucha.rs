@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::compas::{Compas, Fuente};
 use crate::pulso::{Analizador, HZ, Pulso};
-use crate::sonido::{Musica, PPM_PROPIA, Silencio};
+use crate::sonido::{Musica, PPM_PROPIA};
 
 #[derive(Default)]
 struct Oido {
@@ -231,8 +231,15 @@ fn mandos(teclas: Res<ButtonInput<KeyCode>>, real: Res<Time<Real>>, mut e: ResMu
     e.t_ajuste -= real.delta_secs();
     let d = teclas.just_pressed(KeyCode::Period) as i32 - teclas.just_pressed(KeyCode::Comma) as i32;
     if d != 0 {
-        e.ajuste = (e.ajuste + d as f32 * 0.01).clamp(-0.4, 0.4);
-        guardar_ajuste(&mut e);
+        e.ajustar(d as f32 * 0.01);
+    }
+}
+
+impl Escucha {
+    /// Cambia el retraso del sonido y lo guarda.
+    pub fn ajustar(&mut self, segundos: f32) {
+        self.ajuste = (self.ajuste + segundos).clamp(-0.4, 0.4);
+        guardar_ajuste(self);
     }
 }
 
@@ -279,7 +286,6 @@ fn marcar(
     time: Res<Time<Virtual>>,
     mut c: ResMut<Compas>,
     mut e: ResMut<Escucha>,
-    silencio: Res<Silencio>,
     musica: Query<&AudioSink, With<Musica>>,
     mut captura: Local<Option<bool>>,
 ) {
@@ -311,7 +317,7 @@ fn marcar(
             let t = if captura {
                 Some(time.elapsed_secs_f64())
             } else {
-                musica.single().ok().filter(|_| !silencio.0).map(|s| s.position().as_secs_f64() - ajuste)
+                musica.single().ok().map(|s| s.position().as_secs_f64() - ajuste)
             };
             match t {
                 Some(t) => (Fuente::Propia, t / periodo as f64, periodo, 0.6),
@@ -325,6 +331,11 @@ fn marcar(
         c.cambiar_origen(pos);
     }
     (c.fuente, c.pos, c.periodo, c.energia) = (fuente, pos, periodo, energia);
+    // Si se corrigió el pulso a mano, los números del detector ya no sirven de guía.
+    c.acento = match pulso {
+        Some((p, _)) if fuente == Fuente::Externa && e.veces == 1.0 => p.primero - e.desfase.round() as i64,
+        _ => 0,
+    };
 }
 
 #[cfg(test)]

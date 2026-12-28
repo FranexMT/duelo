@@ -8,15 +8,29 @@ use crate::datos::*;
 /// Medio lado de la arena transitable.
 pub const ARENA: f32 = 15.6;
 /// Columnas que bloquean el paso: (x, z, radio).
-pub const OBSTACULOS: [(f32, f32, f32); 8] = [
-    (8.0, 8.0, 1.15),
-    (-8.0, 8.0, 1.15),
-    (8.0, -8.0, 1.15),
-    (-8.0, -8.0, 1.15),
-    (14.2, 14.2, 1.7),
-    (-14.2, 14.2, 1.7),
-    (14.2, -14.2, 1.7),
-    (-14.2, -14.2, 1.7),
+pub type Obstaculos = [(f32, f32, f32); 8];
+/// Una distribución por sala; las esquinas son las mismas.
+pub const SALAS: [Obstaculos; 2] = [
+    [
+        (8.0, 8.0, 1.15),
+        (-8.0, 8.0, 1.15),
+        (8.0, -8.0, 1.15),
+        (-8.0, -8.0, 1.15),
+        (14.2, 14.2, 1.7),
+        (-14.2, 14.2, 1.7),
+        (14.2, -14.2, 1.7),
+        (-14.2, -14.2, 1.7),
+    ],
+    [
+        (0.0, 9.5, 1.15),
+        (0.0, -9.5, 1.15),
+        (9.5, 0.0, 1.15),
+        (-9.5, 0.0, 1.15),
+        (14.2, 14.2, 1.7),
+        (-14.2, 14.2, 1.7),
+        (14.2, -14.2, 1.7),
+        (-14.2, -14.2, 1.7),
+    ],
 ];
 pub const AGUANTE_MAX: f32 = 100.0;
 pub const ENERGIA_MAX: f32 = 100.0;
@@ -90,6 +104,10 @@ pub struct Actor {
     pub tempo_sale: f32,
     /// Aceleración del ataque en curso para que caiga a tiempo con la música.
     pub tempo: f32,
+    /// Mejoras: velocidad, energía ganada y aguante gastado.
+    pub vel_x: f32,
+    pub energia_x: f32,
+    pub gasto_x: f32,
     aplomo: f32,
     memoria: Option<(Accion, f32)>,
     golpeados: Vec<(Entity, u8)>,
@@ -137,9 +155,10 @@ pub struct Dano {
 pub enum Suceso {
     Impacto { pos: Vec3, dir: Vec3, dano: f32, color: [f32; 3], victima: Entity, a_heroe: bool },
     Bloqueo { pos: Vec3 },
-    Parada { pos: Vec3 },
+    /// `heroe`: quien se defiende es el jugador.
+    Parada { pos: Vec3, heroe: bool },
     GuardiaRota { pos: Vec3 },
-    EsquivaPerfecta { pos: Vec3 },
+    EsquivaPerfecta { pos: Vec3, heroe: bool },
     Silbido { grave: bool },
     Esquiva { pos: Vec3 },
     Onda { pos: Vec3, radio: f32, color: [f32; 3] },
@@ -156,7 +175,9 @@ pub enum Suceso {
     Invocar { pos: Vec3 },
     Cura { pos: Vec3 },
     /// El jugador actuó y se valoró contra la música.
-    Nota { pos: Vec3, juicio: Juicio },
+    Nota { pos: Vec3, juicio: Juicio, dorada: bool },
+    /// Un heraldo cura a los suyos.
+    Arenga { pos: Vec3 },
     Remate { pos: Vec3, remate: Remate },
 }
 
@@ -197,6 +218,9 @@ impl Actor {
             tempo: 1.0,
             tempo_sale: 1.0,
             a_ritmo: false,
+            vel_x: 1.0,
+            energia_x: 1.0,
+            gasto_x: 1.0,
             aplomo: f.aplomo,
             memoria: None,
             golpeados: Vec::new(),
@@ -223,8 +247,12 @@ impl Actor {
         self.giro += diferencia(self.giro, meta) * (1.0 - (-rapidez * dt).exp());
     }
 
+    pub fn dar_energia(&mut self, n: f32) {
+        self.energia = (self.energia + n * self.energia_x).min(ENERGIA_MAX);
+    }
+
     fn gastar(&mut self, n: f32) {
-        self.aguante = (self.aguante - n).max(0.0);
+        self.aguante = (self.aguante - n * self.gasto_x).max(0.0);
         self.sin_aguante = 0.6;
     }
 
@@ -279,7 +307,7 @@ impl Actor {
                 // Si no hay tiempo para toda la preparación, el golpe entra ya empezado.
                 self.t = (atq.desde - queda * atq.vel * 1.5).max(0.0);
                 let salida = (atq.hasta + 0.06 - atq.desde) / atq.vel;
-                self.tempo_sale = if especial { 1.0 } else { (salida / (compas.periodo * 0.4)).clamp(1.0, 2.2) };
+                self.tempo_sale = if especial { 1.0 } else { (salida / (compas.hueco() * 0.4)).clamp(1.0, 2.2) };
                 (atq.desde - self.t) / atq.vel / queda
             }
             Bando::Heroe => {
@@ -290,7 +318,7 @@ impl Actor {
             Bando::Enemigo => atq.desde / atq.vel / compas.encajar(atq.desde / atq.vel),
         };
         if self.bando == Bando::Enemigo {
-            let radio = if atq.efecto == Efecto::Onda { atq.alcance } else { 0.0 };
+            let radio = if matches!(atq.efecto, Efecto::Onda | Efecto::Reventar) { atq.alcance } else { 0.0 };
             // El avance mueve el centro antes del impacto: el aviso va donde caerá.
             let previo = atq.avance * 0.14 / atq.vel;
             let pos = pos + direccion(self.giro) * if radio > 0.0 { previo } else { 0.0 };
@@ -345,7 +373,7 @@ pub fn avanzar_actores(
                 // Los enemigos avanzan a golpes de compás; el héroe corre más con la racha.
                 meta *= match a.bando {
                     Bando::Enemigo => compas.zancada(),
-                    Bando::Heroe => 1.0 + 0.035 * compas.rango() as f32,
+                    Bando::Heroe => a.vel_x + 0.035 * compas.rango() as f32,
                 };
                 if let Some(p) = a.intencion.mirar {
                     a.girar_hacia(angulo(p - pos), 14.0, dt);
@@ -403,6 +431,12 @@ pub fn avanzar_actores(
                         a.tempo = a.tempo_sale;
                     }
                     lanzar(yo, a, pos, atq, &compas, &mut commands, &mut ev);
+                    if atq.efecto == Efecto::Reventar {
+                        a.vida = 0.0;
+                        a.cambiar(Estado::Muerto);
+                        ev.write(Suceso::Muerte { pos, clase: a.clase, a_ritmo: false });
+                        continue;
+                    }
                 }
                 let sigue = (paso < 90).then_some(paso);
                 let suelta = a.t > atq.hasta + 0.06;
@@ -463,6 +497,19 @@ fn lanzar(
         }
         Efecto::Proyectil { vel, radio } => {
             let desde = pos + frente * 0.9 * f.escala + Vec3::Y * 1.15 * f.escala;
+            // El tiro también llega a tiempo: ajusta su rapidez a la distancia.
+            let mut vel = vel;
+            if let Some(p) = a.intencion.apuntar
+                && compas.activo()
+                && (a.a_ritmo || a.bando == Bando::Enemigo)
+            {
+                let d = (p - desde).with_y(0.0).length() - 0.5 - radio;
+                if d > 1.0 {
+                    let natural = d / vel;
+                    let t = if a.bando == Bando::Enemigo { compas.encajar(natural) } else { compas.encajar_medio(natural) };
+                    vel = (d / t).clamp(vel * 0.45, vel * 1.8);
+                }
+            }
             commands.spawn((
                 Proyectil { bando: a.bando, dueno: yo, vel: frente * vel, dano, empuje: atq.empuje, radio, vida: 2.2, color: f.color },
                 Transform::from_translation(desde).with_rotation(Quat::from_rotation_y(a.giro)),
@@ -480,6 +527,30 @@ fn lanzar(
         }
         Efecto::Invocar => {
             ev.write(Suceso::Invocar { pos });
+        }
+        Efecto::Lluvia(n) => {
+            let meta = a.intencion.apuntar.unwrap_or(pos + frente * 6.0).with_y(0.0);
+            for i in 0..n as usize {
+                // El primero cae donde estás; los demás, alrededor.
+                let lejos = if i == 0 { 0.0 } else { 2.0 + i as f32 * 0.8 };
+                let donde = meta + direccion(i as f32 * 2.4 + a.giro) * lejos;
+                let dura = compas.encajar(0.95) + i as f32 * if compas.activo() { compas.periodo } else { 0.45 };
+                commands.spawn((
+                    Meteoro { bando: a.bando, dueno: yo, t: 0.0, dura, radio: atq.alcance, dano, empuje: atq.empuje, color: f.color },
+                    Transform::from_translation(donde),
+                    Visibility::default(),
+                ));
+            }
+        }
+        Efecto::Reventar => {
+            commands.spawn((
+                Meteoro { bando: a.bando, dueno: yo, t: 0.0, dura: 0.0, radio: atq.alcance, dano, empuje: atq.empuje, color: f.color },
+                Transform::from_translation(pos),
+                Visibility::default(),
+            ));
+        }
+        Efecto::Arenga => {
+            ev.write(Suceso::Arenga { pos });
         }
     }
 }
@@ -502,7 +573,7 @@ pub fn golpear(mut actores: Query<(Entity, &mut Actor, &Transform)>, mut danos: 
     let lista = blancos(actores.iter());
     for (yo, mut a, tf) in &mut actores {
         let Estado::Ataque { atq, .. } = a.estado else { continue };
-        if a.t < atq.desde || a.t > atq.hasta || matches!(atq.efecto, Efecto::Proyectil { .. } | Efecto::Meteoro | Efecto::Invocar) {
+        if a.t < atq.desde || a.t > atq.hasta || !matches!(atq.efecto, Efecto::Tajo | Efecto::Sombra | Efecto::Onda) {
             continue;
         }
         // Los ataques giratorios vuelven a golpear en cada pasada.
@@ -532,8 +603,10 @@ pub fn golpear(mut actores: Query<(Entity, &mut Actor, &Transform)>, mut danos: 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn volar(
     time: Res<Time>,
+    partida: Res<crate::partida::Partida>,
     mut commands: Commands,
     actores: Query<(Entity, &Actor, &Transform), Without<Proyectil>>,
     mut proyectiles: Query<(Entity, &mut Proyectil, &mut Transform), Without<Actor>>,
@@ -550,7 +623,7 @@ pub fn volar(
         let choca = lista
             .iter()
             .find(|b| b.bando != p.bando && (b.pos - pos).with_y(0.0).length() < b.radio + p.radio);
-        let columna = OBSTACULOS.iter().any(|&(x, z, r)| Vec2::new(pos.x - x, pos.z - z).length() < r);
+        let columna = SALAS[partida.sala].iter().any(|&(x, z, r)| Vec2::new(pos.x - x, pos.z - z).length() < r);
         if let Some(b) = choca {
             danos.write(Dano {
                 victima: b.e,
@@ -607,20 +680,20 @@ pub fn aplicar_dano(
             Estado::Esquivar { .. } if v.t < 0.34 => {
                 if v.t < 0.24 && !v.esquiva_premiada {
                     v.esquiva_premiada = true;
-                    v.energia = (v.energia + 15.0).min(ENERGIA_MAX);
-                    ev.write(Suceso::EsquivaPerfecta { pos: pecho });
+                    v.dar_energia(15.0);
+                    ev.write(Suceso::EsquivaPerfecta { pos: pecho, heroe: v.bando == Bando::Heroe });
                 }
                 continue;
             }
             Estado::Bloqueo if direccion(v.giro).dot(hacia) > 0.1 => {
                 if v.t < VENTANA_PARADA {
-                    v.energia = (v.energia + 20.0).min(ENERGIA_MAX);
-                    ev.write(Suceso::Parada { pos });
+                    v.dar_energia(20.0);
+                    ev.write(Suceso::Parada { pos, heroe: v.bando == Bando::Heroe });
                     if d.cuerpo_a_cuerpo
                         && let Ok((mut a, _)) = actores.get_mut(d.atacante)
                         && a.vivo()
                     {
-                        let jefe = a.clase == Clase::Rey;
+                        let jefe = a.clase.es_jefe();
                         a.vel = hacia * 6.0;
                         a.cambiar(Estado::Golpeado { dura: if jefe { 1.0 } else { 1.7 } });
                     }
@@ -671,14 +744,14 @@ pub fn aplicar_dano(
             // El especial no se paga a sí mismo.
             let especial = matches!(a.estado, Estado::Ataque { paso: 91, .. });
             if !especial {
-                a.energia = (a.energia + 3.0 + d.cantidad * 0.22).min(ENERGIA_MAX);
+                a.dar_energia(3.0 + d.cantidad * 0.22);
             }
         }
     }
 }
 
 /// Mantiene a todos separados, dentro de la arena y fuera de las columnas.
-pub fn separar(mut actores: Query<(&Actor, &mut Transform)>) {
+pub fn separar(partida: Res<crate::partida::Partida>, mut actores: Query<(&Actor, &mut Transform)>) {
     let mut pares = actores.iter_combinations_mut();
     while let Some([(a, mut ta), (b, mut tb)]) = pares.fetch_next() {
         let paso = |x: &Actor| matches!(x.estado, Estado::Ataque { atq, .. } if atq.efecto == Efecto::Sombra);
@@ -699,7 +772,7 @@ pub fn separar(mut actores: Query<(&Actor, &mut Transform)>) {
     for (a, mut tf) in &mut actores {
         let r = a.clase.ficha().radio;
         let p = &mut tf.translation;
-        for (x, z, ro) in OBSTACULOS {
+        for (x, z, ro) in SALAS[partida.sala] {
             let d = Vec3::new(p.x - x, 0.0, p.z - z);
             let falta = r + ro - d.length();
             if falta > 0.0 {

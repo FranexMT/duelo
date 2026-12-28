@@ -2,8 +2,9 @@ use bevy::prelude::*;
 
 use crate::actor::*;
 use crate::azar::Azar;
-use crate::compas::Compas;
+use crate::compas::{CARGAS_MAX, Compas};
 use crate::datos::*;
+use crate::partida::Dificultad;
 
 /// Mueve a un actor sin jugador: enemigos, rival de duelo o piloto automático.
 #[derive(Component, Default)]
@@ -30,10 +31,12 @@ struct Vista {
 /// Enemigos que pueden atacar a la vez: los demás rodean y esperan turno.
 const TURNOS: usize = 2;
 
+#[allow(clippy::too_many_arguments)]
 pub fn pensar(
     time: Res<Time>,
     mut azar: ResMut<Azar>,
     compas: Res<Compas>,
+    partida: Res<crate::partida::Partida>,
     mut toque: Local<i64>,
     mut ev: MessageWriter<Suceso>,
     mut q: Query<(Entity, &mut Actor, &Transform, Option<&mut Ia>)>,
@@ -51,11 +54,11 @@ pub fn pensar(
         })
         .collect();
     // El piloto automático también toca a ritmo: una acción por tiempo.
-    let tiempo = compas.pos.round() as i64;
-    let a_tiempo = !compas.activo() || (compas.error().abs() < 0.05 && *toque != tiempo);
+    let (tiempo, error) = compas.casilla();
+    let a_tiempo = !compas.activo() || (error.abs() < 0.05 && *toque != tiempo);
     // La música intensa trae ataques más seguidos y, en lo más fuerte, uno más a la vez.
     let prisa = if compas.activo() { 0.75 + 0.5 * compas.energia } else { 1.0 };
-    let turnos = TURNOS + (compas.activo() && compas.energia > 0.8) as usize;
+    let turnos = TURNOS + (compas.activo() && compas.nivel() == 2) as usize + (partida.dificultad == Dificultad::Dificil) as usize;
     let mut ocupados = vistas.iter().filter(|v| v.bando == Bando::Enemigo && v.atacando).count();
 
     for (yo, mut a, tf, ia) in &mut q {
@@ -107,8 +110,8 @@ pub fn pensar(
             continue;
         }
 
-        // El rey invoca ayuda al perder dos tercios y un tercio de la vida.
-        if a.clase == Clase::Rey && a.estado == Estado::Libre {
+        // Los jefes invocan ayuda al bajar de dos tercios y de un tercio de la vida.
+        if a.clase.es_jefe() && a.estado == Estado::Libre {
             let tramo = if a.vida < a.vida_max * 0.33 { 2 } else { (a.vida < a.vida_max * 0.66) as u8 };
             if tramo > ia.invocaciones {
                 ia.invocaciones = tramo;
@@ -121,12 +124,12 @@ pub fn pensar(
             if a.t < dt * 1.5 {
                 ia.seguir = azar.prob(0.35 + f.habilidad * 0.6);
             }
-            let quedan = paso + 1 < f.ligeros.len();
+            let quedan = paso + 1 < f.ligeros.len() || (paso < 90 && compas.activo() && a.bando == Bando::Heroe);
             // La acción se guarda un instante, así que puede pedirse antes de acabar el golpe.
             let ritmo = compas.activo() && a.bando == Bando::Heroe;
             let listo = if ritmo { a_tiempo && a.t > atq.desde } else { a.t > atq.hasta };
             if (ia.seguir || ritmo) && quedan && listo && dist < atq.alcance + 1.5 {
-                a.intencion.accion = Some(Accion::Ligero);
+                a.intencion.accion = Some(if ritmo && compas.cargas == CARGAS_MAX { Accion::Fuerte } else { Accion::Ligero });
                 if ritmo {
                     *toque = tiempo;
                 }
@@ -138,7 +141,7 @@ pub fn pensar(
 
         let corto = f.ligeros[0].alcance * 0.85;
         let (cerca, lejos) = if f.distancia { (4.5, 9.0) } else { (corto * 0.6, corto) };
-        let turno = a.bando == Bando::Heroe || ocupados < turnos || a.clase == Clase::Rey;
+        let turno = a.bando == Bando::Heroe || ocupados < turnos || a.clase.es_jefe() || matches!(a.clase, Clase::Bomba | Clase::Tambor);
         let lado = dir.cross(Vec3::Y) * ia.lado;
         let mut mover = Vec3::ZERO;
         if ia.espera <= 0.0 && turno && (a.bando == Bando::Enemigo || a_tiempo || dist > lejos) {
@@ -147,17 +150,26 @@ pub fn pensar(
                 let dado = azar.unidad();
                 let accion = if a.energia >= COSTO_ESPECIAL && (a.clase == Clase::Rey || !a.clase.es_esqueleto()) && dado < 0.6 {
                     Accion::Especial
+                } else if compas.activo() && a.bando == Bando::Heroe {
+                    if compas.cargas == CARGAS_MAX { Accion::Fuerte } else { Accion::Ligero }
                 } else if dado > 0.72 {
                     Accion::Fuerte
                 } else {
                     Accion::Ligero
                 };
+                if a.clase == Clase::Rey && a.vida < a.vida_max * 0.5 && azar.prob(0.35) {
+                    // Herido, el rey hace llover fuego al compás.
+                    a.atacar(yo, pos, &CATACLISMO, 90, &compas, &mut ev);
+                    ia.espera = azar.rango(1.5, 2.5);
+                    continue;
+                }
                 a.intencion.accion = Some(accion);
                 if a.bando == Bando::Heroe {
                     *toque = tiempo;
                 }
                 ia.espera = match a.bando {
                     Bando::Heroe => azar.rango(0.05, 0.3),
+                    _ if a.clase == Clase::Tambor => azar.rango(3.0, 4.5),
                     _ => azar.rango(0.9, 2.4) * (1.2 - f.habilidad * 0.7),
                 };
                 ocupados += (a.bando == Bando::Enemigo) as usize;
@@ -175,7 +187,7 @@ pub fn pensar(
             mover = lado * 0.5;
         }
         // Rodea las columnas en vez de empujar contra ellas.
-        for (x, z, r) in OBSTACULOS {
+        for (x, z, r) in SALAS[partida.sala] {
             let o = Vec3::new(x - pos.x, 0.0, z - pos.z);
             if o.length() < r + f.radio + 0.8 && mover.dot(o) > 0.0 {
                 let o = o.normalize();

@@ -2,12 +2,13 @@ use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use crate::actor::{ARENA, OBSTACULOS};
+use crate::actor::{ARENA, SALAS};
 use crate::animacion::Modelos;
 use crate::azar::Azar;
 use crate::camara::{Camara, Encuadre};
 use crate::compas::Compas;
 use crate::efectos::COLOR_RANGO;
+use crate::partida::Partida;
 
 #[derive(Component)]
 struct Antorcha {
@@ -15,13 +16,25 @@ struct Antorcha {
     base: f32,
 }
 
+#[derive(Component)]
+struct Luna;
+
+/// Color de las llamas, de la luna y de la niebla en cada sala.
+const AMBIENTE: [([f32; 3], [f32; 3], [f32; 3]); 2] = [
+    ([1.0, 0.55, 0.22], [0.62, 0.72, 1.0], [0.035, 0.03, 0.07]),
+    ([0.35, 1.0, 0.45], [0.86, 0.6, 0.8], [0.045, 0.02, 0.04]),
+];
+
+#[derive(Resource)]
+struct Fuego(Handle<StandardMaterial>);
+
 /// Decorado que se oculta cuando tapa la vista.
 #[derive(Component, Clone, Copy)]
 enum Tapa {
     Suelo,
     /// Pieza de uno de los cuatro muros.
     Muro(usize),
-    /// Índice en `OBSTACULOS`.
+    /// Sala x 8 + índice en `SALAS`.
     Columna(usize),
 }
 
@@ -42,7 +55,7 @@ impl Plugin for EscenarioPlugin {
         app.insert_resource(ClearColor(Color::srgb(0.02, 0.018, 0.045)))
             .insert_resource(GlobalAmbientLight { color: Color::srgb(0.55, 0.6, 1.0), brightness: 170.0, ..default() })
             .add_systems(Startup, construir)
-            .add_systems(Update, (titilar, flotar, despejar.after(Encuadre)));
+            .add_systems(Update, (titilar, flotar, ambientar, despejar.after(Encuadre)));
     }
 }
 
@@ -116,11 +129,16 @@ fn construir(
             poner(&estandartes[(i + lado) % 3], q * Vec3::new(x, y, -16.45), giro, 1.25, Tapa::Muro(lado));
         }
     }
-    for (n, (x, z, r)) in OBSTACULOS.into_iter().enumerate() {
+    for (sala, n, (x, z, r)) in (0..2).flat_map(|s| SALAS[s].into_iter().enumerate().map(move |(n, o)| (s, n, o))) {
+        if sala == 1 && n >= 4 {
+            // Las esquinas son comunes a las dos salas.
+            continue;
+        }
+        let n = n + sala * 8;
         let pos = Vec3::new(x, 0.0, z);
         if r < 1.5 {
             poner(&pilar, pos, 0.0, 1.35, Tapa::Columna(n));
-            poner(&trofeo, pos + Vec3::new(0.0, 2.9, z.signum() * -1.12), if z > 0.0 { PI } else { 0.0 }, 0.9, Tapa::Columna(n));
+            poner(&trofeo, pos + Vec3::new(0.0, 2.9, if z > 0.0 { -1.12 } else { 1.12 }), if z > 0.0 { PI } else { 0.0 }, 0.9, Tapa::Columna(n));
         } else {
             poner(&trastos[n % 4], pos, azar.rango(0.0, 6.0), 1.2, Tapa::Columna(n));
             poner(&velas, pos + Vec3::new(x.signum() * -1.6, 0.0, 0.6), 0.0, 0.9, Tapa::Columna(n));
@@ -128,6 +146,7 @@ fn construir(
     }
 
     let fuego = mats.add(StandardMaterial { base_color: Color::linear_rgb(14.0, 5.0, 1.0), unlit: true, ..default() });
+    commands.insert_resource(Fuego(fuego.clone()));
     let llama = meshes.add(Sphere::new(0.13).mesh().ico(2).unwrap());
     for lado in 0..4 {
         let giro = lado as f32 * FRAC_PI_2;
@@ -158,6 +177,7 @@ fn construir(
 
     // Luna: la única luz que proyecta sombras.
     commands.spawn((
+        Luna,
         DirectionalLight { color: Color::srgb(0.62, 0.72, 1.0), illuminance: 3600.0, shadows_enabled: true, ..default() },
         CascadeShadowConfigBuilder { maximum_distance: 30.0, first_cascade_far_bound: 12.0, num_cascades: 2, ..default() }.build(),
         Transform::from_xyz(9.0, 19.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -200,6 +220,31 @@ fn titilar(time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight
     }
 }
 
+/// Tras cada jefe se pasa a otra sala: cambian las columnas y la luz.
+fn ambientar(
+    p: Res<Partida>,
+    mut actual: Local<usize>,
+    fuego: Res<Fuego>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut antorchas: Query<&mut PointLight, With<Antorcha>>,
+    mut luna: Single<&mut DirectionalLight, With<Luna>>,
+    mut niebla: Single<&mut DistanceFog>,
+) {
+    if *actual == p.sala {
+        return;
+    }
+    *actual = p.sala;
+    let (f, l, n) = AMBIENTE[p.sala];
+    for mut a in &mut antorchas {
+        a.color = Color::srgb(f[0], f[1], f[2]);
+    }
+    luna.color = Color::srgb(l[0], l[1], l[2]);
+    niebla.color = Color::srgb(n[0], n[1], n[2]);
+    if let Some(m) = mats.get_mut(&fuego.0) {
+        m.base_color = Color::linear_rgb(f[0].powi(2) * 14.0, f[1].powi(2) * 14.0, f[2].powi(2) * 14.0);
+    }
+}
+
 fn flotar(time: Res<Time>, mut q: Query<(&Pavesa, &mut Transform)>) {
     let (t, dt) = (time.elapsed_secs(), time.delta_secs());
     for (p, mut tf) in &mut q {
@@ -212,14 +257,14 @@ fn flotar(time: Res<Time>, mut q: Query<(&Pavesa, &mut Transform)>) {
 }
 
 /// Quita de en medio lo que quede entre la cámara y el héroe.
-fn despejar(cam: Single<(&Transform, &Camara)>, mut q: Query<(&Tapa, &mut Visibility)>) {
+fn despejar(partida: Res<Partida>, cam: Single<(&Transform, &Camara)>, mut q: Query<(&Tapa, &mut Visibility)>) {
     let (c, foco) = (cam.0.translation, cam.1.foco);
     let muro: [bool; 4] = std::array::from_fn(|lado| {
         let fuera = Quat::from_rotation_y(lado as f32 * FRAC_PI_2) * Vec3::NEG_Z;
         c.dot(fuera) > ARENA - 0.6
     });
     let columna: [bool; 8] = std::array::from_fn(|i| {
-        let (x, z, r) = OBSTACULOS[i];
+        let (x, z, r) = SALAS[partida.sala][i];
         let alto = if r < 1.5 { 6.0 } else { 3.4 };
         (0..=20).any(|k| {
             let p = c.lerp(foco, k as f32 / 20.0);
@@ -230,7 +275,10 @@ fn despejar(cam: Single<(&Transform, &Camara)>, mut q: Query<(&Tapa, &mut Visibi
         let oculto = match *t {
             Tapa::Suelo => false,
             Tapa::Muro(i) => muro[i],
-            Tapa::Columna(i) => columna[i],
+            Tapa::Columna(i) => {
+                let (sala, i) = (i / 8, i % 8);
+                (i < 4 && sala != partida.sala) || columna[i]
+            }
         };
         v.set_if_neq(if oculto { Visibility::Hidden } else { Visibility::Inherited });
     }
