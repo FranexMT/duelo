@@ -1,0 +1,19 @@
+[package]
+name = "duelo3d"
+version = "0.1.0"
+edition = "2024"
+description = "Juego de combate 3D en tercera persona"
+
+[dependencies]
+bevy = { version = "0.18.1", default-features = false, features = ["3d", "wav"] }
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+debug = false
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true

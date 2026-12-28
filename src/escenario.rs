@@ -1,0 +1,237 @@
+use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
+use bevy::prelude::*;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use crate::actor::{ARENA, OBSTACULOS};
+use crate::animacion::Modelos;
+use crate::azar::Azar;
+use crate::camara::{Camara, Encuadre};
+use crate::compas::Compas;
+use crate::efectos::COLOR_RANGO;
+
+#[derive(Component)]
+struct Antorcha {
+    fase: f32,
+    base: f32,
+}
+
+/// Decorado que se oculta cuando tapa la vista.
+#[derive(Component, Clone, Copy)]
+enum Tapa {
+    Suelo,
+    /// Pieza de uno de los cuatro muros.
+    Muro(usize),
+    /// Índice en `OBSTACULOS`.
+    Columna(usize),
+}
+
+/// Luz del centro de la arena.
+#[derive(Component)]
+struct Foco;
+
+#[derive(Component)]
+struct Pavesa {
+    fase: f32,
+    vel: f32,
+}
+
+pub struct EscenarioPlugin;
+
+impl Plugin for EscenarioPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(Color::srgb(0.02, 0.018, 0.045)))
+            .insert_resource(GlobalAmbientLight { color: Color::srgb(0.55, 0.6, 1.0), brightness: 170.0, ..default() })
+            .add_systems(Startup, construir)
+            .add_systems(Update, (titilar, flotar, despejar.after(Encuadre)));
+    }
+}
+
+fn construir(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut modelos: ResMut<Modelos>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut azar = Azar::new(5);
+    let mut cargar = |n: &str| {
+        let h: Handle<Scene> = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("cripta/{n}.glb")));
+        modelos.cripta.push(h.clone());
+        h
+    };
+    let losa = cargar("floor_tile_large");
+    let losa_rota = cargar("floor_tile_large_rocks");
+    let reja = cargar("floor_tile_extralarge_grates");
+    let muros = ["wall", "wall_cracked", "wall_arched", "wall_archedwindow_gated", "wall_broken"].map(&mut cargar);
+    let pilar = cargar("pillar");
+    let pilar_deco = cargar("pillar_decorated");
+    let antorcha = cargar("torch_mounted");
+    let estandartes = ["banner_patternA_red", "banner_shield_red", "banner_triple_red"].map(&mut cargar);
+    let trastos = ["barrel_large_decorated", "crates_stacked", "keg", "barrel_large_decorated"].map(&mut cargar);
+    let trofeo = cargar("sword_shield_gold");
+    let velas = cargar("candle_triple");
+
+    let mut poner = |h: &Handle<Scene>, pos: Vec3, giro: f32, escala: f32, tapa: Tapa| {
+        commands.spawn((
+            SceneRoot(h.clone()),
+            Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(giro)).with_scale(Vec3::splat(escala)),
+            tapa,
+        ));
+    };
+
+    for i in 0..8 {
+        for j in 0..8 {
+            let (x, z) = (-14.0 + i as f32 * 4.0, -14.0 + j as f32 * 4.0);
+            if x.abs() < 3.0 && z.abs() < 3.0 {
+                continue;
+            }
+            let borde = i == 0 || j == 0 || i == 7 || j == 7;
+            let h = if borde && azar.prob(0.3) { &losa_rota } else { &losa };
+            poner(h, Vec3::new(x, -0.05, z), (azar.unidad() * 4.0).floor() * FRAC_PI_2, 1.0, Tapa::Suelo);
+        }
+    }
+    poner(&reja, Vec3::new(0.0, -0.09, 0.0), 0.0, 1.0, Tapa::Suelo);
+
+    // Cuatro muros de dos pisos; la cara interior mira al centro.
+    for lado in 0..4 {
+        let giro = lado as f32 * FRAC_PI_2;
+        let q = Quat::from_rotation_y(giro);
+        for i in 0..8 {
+            let x = -14.0 + i as f32 * 4.0;
+            let bajo = match i {
+                1 | 6 => &muros[2],
+                3 | 4 => &muros[3],
+                _ if azar.prob(0.35) => &muros[1],
+                _ => &muros[0],
+            };
+            poner(bajo, q * Vec3::new(x, 0.0, -16.5), giro, 1.0, Tapa::Muro(lado));
+            let alto = if azar.prob(0.22) { &muros[4] } else { &muros[0] };
+            poner(alto, q * Vec3::new(x, 4.0, -16.5), giro, 1.0, Tapa::Muro(lado));
+        }
+        for x in [-12.0, -4.0, 4.0, 12.0] {
+            poner(&pilar_deco, q * Vec3::new(x, 0.0, -16.0), giro, 1.0, Tapa::Muro(lado));
+        }
+        for (i, x) in [-8.0, 0.0, 8.0].into_iter().enumerate() {
+            let y = if x == 0.0 { 3.9 } else { 3.2 };
+            poner(&estandartes[(i + lado) % 3], q * Vec3::new(x, y, -16.45), giro, 1.25, Tapa::Muro(lado));
+        }
+    }
+    for (n, (x, z, r)) in OBSTACULOS.into_iter().enumerate() {
+        let pos = Vec3::new(x, 0.0, z);
+        if r < 1.5 {
+            poner(&pilar, pos, 0.0, 1.35, Tapa::Columna(n));
+            poner(&trofeo, pos + Vec3::new(0.0, 2.9, z.signum() * -1.12), if z > 0.0 { PI } else { 0.0 }, 0.9, Tapa::Columna(n));
+        } else {
+            poner(&trastos[n % 4], pos, azar.rango(0.0, 6.0), 1.2, Tapa::Columna(n));
+            poner(&velas, pos + Vec3::new(x.signum() * -1.6, 0.0, 0.6), 0.0, 0.9, Tapa::Columna(n));
+        }
+    }
+
+    let fuego = mats.add(StandardMaterial { base_color: Color::linear_rgb(14.0, 5.0, 1.0), unlit: true, ..default() });
+    let llama = meshes.add(Sphere::new(0.13).mesh().ico(2).unwrap());
+    for lado in 0..4 {
+        let giro = lado as f32 * FRAC_PI_2;
+        let q = Quat::from_rotation_y(giro);
+        for x in [-10.0, 10.0] {
+            commands.spawn((
+                SceneRoot(antorcha.clone()),
+                Transform::from_translation(q * Vec3::new(x, 2.5, -16.0)).with_rotation(q).with_scale(Vec3::splat(1.3)),
+                Tapa::Muro(lado),
+            ));
+            let pos = q * Vec3::new(x, 3.5, -15.35);
+            let base = 1_100_000.0;
+            commands.spawn((
+                PointLight { color: Color::srgb(1.0, 0.55, 0.22), intensity: base, range: 11.5, radius: 0.2, ..default() },
+                Transform::from_translation(pos),
+                Antorcha { fase: azar.rango(0.0, 50.0), base },
+            ));
+            commands.spawn((
+                Mesh3d(llama.clone()),
+                MeshMaterial3d(fuego.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::new(1.0, 1.9, 1.0)),
+                NotShadowCaster,
+                Antorcha { fase: azar.rango(0.0, 50.0), base: 0.0 },
+                Tapa::Muro(lado),
+            ));
+        }
+    }
+
+    // Luna: la única luz que proyecta sombras.
+    commands.spawn((
+        DirectionalLight { color: Color::srgb(0.62, 0.72, 1.0), illuminance: 3600.0, shadows_enabled: true, ..default() },
+        CascadeShadowConfigBuilder { maximum_distance: 30.0, first_cascade_far_bound: 12.0, num_cascades: 2, ..default() }.build(),
+        Transform::from_xyz(9.0, 19.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        PointLight { color: Color::srgb(0.55, 0.25, 1.0), intensity: 70_000.0, range: 7.0, ..default() },
+        Transform::from_xyz(0.0, 0.25, 0.0),
+        Foco,
+    ));
+
+    let pavesa = mats.add(StandardMaterial { base_color: Color::linear_rgb(6.0, 2.4, 0.6), unlit: true, ..default() });
+    let punto = meshes.add(Cuboid::from_length(0.035));
+    for _ in 0..90 {
+        commands.spawn((
+            Mesh3d(punto.clone()),
+            MeshMaterial3d(pavesa.clone()),
+            Transform::from_xyz(azar.rango(-15.0, 15.0), azar.rango(0.0, 8.0), azar.rango(-15.0, 15.0)),
+            NotShadowCaster,
+            Pavesa { fase: azar.rango(0.0, 6.0), vel: azar.rango(0.25, 0.8) },
+        ));
+    }
+}
+
+fn titilar(time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight, (With<Foco>, Without<Antorcha>)>, mut q: Query<(&Antorcha, &mut Transform, Option<&mut PointLight>)>) {
+    let t = time.elapsed_secs();
+    // Todo el fuego late con la música, más cuanto más fuerte suena.
+    let late = compas.latido() * (0.25 + 0.6 * compas.energia);
+    for mut l in &mut foco {
+        let c = if compas.rango() == 0 { [0.35, 0.12, 1.0] } else { COLOR_RANGO[compas.rango()] };
+        l.color = Color::linear_rgb(c[0], c[1], c[2]);
+        l.intensity = 70_000.0 + 420_000.0 * late;
+    }
+    for (a, mut tf, luz) in &mut q {
+        let s = t + a.fase;
+        let k = 1.0 + 0.10 * (s * 11.0).sin() + 0.08 * (s * 17.3).sin() + 0.05 * (s * 5.1).sin() + late;
+        match luz {
+            Some(mut l) => l.intensity = a.base * k,
+            None => tf.scale = Vec3::new(1.0, 1.9 * k * k, 1.0),
+        }
+    }
+}
+
+fn flotar(time: Res<Time>, mut q: Query<(&Pavesa, &mut Transform)>) {
+    let (t, dt) = (time.elapsed_secs(), time.delta_secs());
+    for (p, mut tf) in &mut q {
+        tf.translation.y += p.vel * dt;
+        tf.translation.x += (t * 0.8 + p.fase).sin() * dt * 0.4;
+        if tf.translation.y > 8.5 {
+            tf.translation.y = 0.0;
+        }
+    }
+}
+
+/// Quita de en medio lo que quede entre la cámara y el héroe.
+fn despejar(cam: Single<(&Transform, &Camara)>, mut q: Query<(&Tapa, &mut Visibility)>) {
+    let (c, foco) = (cam.0.translation, cam.1.foco);
+    let muro: [bool; 4] = std::array::from_fn(|lado| {
+        let fuera = Quat::from_rotation_y(lado as f32 * FRAC_PI_2) * Vec3::NEG_Z;
+        c.dot(fuera) > ARENA - 0.6
+    });
+    let columna: [bool; 8] = std::array::from_fn(|i| {
+        let (x, z, r) = OBSTACULOS[i];
+        let alto = if r < 1.5 { 6.0 } else { 3.4 };
+        (0..=20).any(|k| {
+            let p = c.lerp(foco, k as f32 / 20.0);
+            p.y < alto && Vec2::new(p.x - x, p.z - z).length() < r + 0.35
+        })
+    });
+    for (t, mut v) in &mut q {
+        let oculto = match *t {
+            Tapa::Suelo => false,
+            Tapa::Muro(i) => muro[i],
+            Tapa::Columna(i) => columna[i],
+        };
+        v.set_if_neq(if oculto { Visibility::Hidden } else { Visibility::Inherited });
+    }
+}
