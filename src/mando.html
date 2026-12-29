@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Duelo 3D · J2</title>
+<style>
+*{box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none}
+body{margin:0;background:radial-gradient(ellipse,#233442,#090c14);color:#ffe7b2;font:600 15px system-ui;text-align:center;height:100dvh;overflow:hidden}
+canvas{height:100%;width:100%;object-fit:contain}
+section{position:absolute;inset:0;display:grid;place-content:center;padding:1em;gap:14px}
+strong{font-size:26px;letter-spacing:.13em}
+button{background:#192734ed;color:white;border:1px solid #7798ad;border-radius:14px;font:bold clamp(10px,2.6vmin,15px) system-ui;padding:0}
+#join,.on{background:#ffd084;color:#13151e;border-color:#ffeca7}
+#join{padding:16px;font-size:17px}
+aside{position:absolute;bottom:4%;display:grid;grid-template-columns:repeat(3,min(9vw,15vh,86px));grid-auto-rows:min(9vw,15vh,86px);gap:4px}
+#left{left:2%}#right{right:2%}#left button:nth-child(-n+4){font-size:22px}
+[hidden]{display:none}
+@media(orientation:portrait){canvas{height:65%}aside{grid-template-columns:repeat(3,14vw);grid-auto-rows:min(14vw,7vh);bottom:2%}}
+@media(pointer:fine){aside{display:none}} aside{opacity:.68} #mute{position:absolute;right:8px;top:8px;padding:8px}
+#sala{width:min(92vw,620px);margin:auto}
+#fichas{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin:10px 0}
+#fichas button{padding:10px 1px;font-size:clamp(11px,2.7vw,15px)}
+#fichas span{display:block;font-size:24px;margin-bottom:4px}
+#fichas [aria-pressed=true]{border-color:#ffd084;color:#ffd084;background:#543824}
+#perfil{font-size:clamp(12px,3vmin,16px);line-height:1.6;color:#e5edf8}
+#listo{margin-top:10px;padding:12px 24px;background:#ffd084;color:#161d26}
+#listo[aria-pressed=true]{background:#91f1c2}
+@media(max-height:420px){section{gap:3px;padding:3px}strong{font-size:17px}#fichas button{padding:4px}#fichas{margin:5px 0}#listo{padding:8px;margin-top:5px}}
+</style>
+<canvas hidden width="640" height="360" aria-label="Vista del jugador 2"></canvas>
+<section><strong>DUELO 3D · J2</strong><div id="msg">Usa la misma WiFi que la PC.<br>Activa el sonido al entrar.</div><button id="join">Entrar al duelo</button><div id="sala" hidden>
+<div id="fichas"></div><div id="perfil"></div><small>Duelo · Cúbrete al preparar un golpe para fintar. Esquiva tras recibirlo para escapar (44 de aguante).</small>
+<button id="listo">Confirmar personaje</button>
+</div></section>
+<main hidden><button id="mute">Sonido ON</button><aside id="left"></aside><aside id="right"></aside></main>
+<script>
+const $=s=>document.querySelector(s), img=$('canvas'), join=$('#join'), msg=$('#msg')
+const token=location.hash.slice(1), id=crypto.getRandomValues(new Uint32Array(3)).join('-')
+const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','KeyJ','KeyK','KeyL','KeyU','KeyI','KeyO','ShiftRight','KeyP','KeyH','Digit1','Digit2','Digit3']
+const aliases={KeyA:0,KeyD:1,KeyW:2,KeyS:3,Space:8,KeyG:11}
+let held=new Map(), taps=0, frame='', active=false
+function press(k,i){if(i>=0){held.set(k,1<<i);taps|=1<<i}}
+function reset(){held.clear();taps=0;document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'))}
+window.onblur=reset
+document.onvisibilitychange=()=>{reset();vaciar()}
+window.oncontextmenu=e=>e.preventDefault()
+window.onkeydown=e=>{if(!e.repeat)press(e.code,aliases[e.code]??keys.indexOf(e.code))}
+window.onkeyup=e=>held.delete(e.code)
+;['◀','▶','▲','▼','Golpe J','Fuerte K','Poder L','Cubrir U','Salto I','Evade O','Desliza ⇧','Lanza P','Fijar H','1','2','3'].forEach((name,i)=>{
+ const b=document.createElement('button')
+ b.textContent=name
+ const pos=({0:4,1:6,2:2,3:5,13:7,14:8,15:9})[i]
+ if(pos)b.style.gridArea=(1+Math.floor((pos-1)/3))+' / '+(1+(pos-1)%3)
+ $(pos?'#left':'#right').append(b)
+ b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);press(e.pointerId,i);b.classList.add('on')}
+ b.onlostpointercapture=b.onpointerup=b.onpointercancel=e=>{held.delete(e.pointerId);b.classList.remove('on')}
+})
+let ronda='',heroe=1,listo=false,heroes=[],rival=0,resultado=''
+function elegir(i){
+ if(listo||i<0||i>=heroes.length)return
+ heroe=i;pintar();wake?.()
+}
+function pintar(){
+ const h=heroes[heroe]
+ msg.textContent=resultado+'J1 · '+heroes[rival].nombre+'   vs   J2 · '+h.nombre
+ Array.from($('#fichas').children).forEach((b,i)=>{
+ b.setAttribute('aria-pressed',i===heroe)
+ b.disabled=listo
+ })
+ $('#perfil').textContent=h.arma+' · Vida '+h.vida+' · Velocidad '+h.vel+
+ '  |  K · '+h.fuerte+'  |  L · '+h.especial
+ $('#listo').setAttribute('aria-pressed',listo)
+ $('#listo').textContent=listo?'Listo · Cambiar selección':'Confirmar personaje'
+}
+$('#listo').onclick=()=>{listo=!listo;pintar();wake?.()}
+function seleccion(d){
+ if(ronda!==String(d.ronda)){
+ ronda=String(d.ronda);heroe=d.j2;listo=d.listo;heroes=d.heroes
+ $('#fichas').replaceChildren(...heroes.map((h,i)=>{
+ const b=document.createElement('button'),icon=document.createElement('span')
+ icon.textContent=['🥊','🛡️','🪓','🗡️','🔮'][i]
+ b.append(icon,h.nombre);b.onclick=()=>elegir(i)
+ return b
+ }))
+ }
+ rival=d.j1
+ resultado=d.resultado?d.resultado+' · '+d.puntos.join(' – ')+'  /  ':''
+ if($('#sala').hidden)status('Elige tu personaje')
+ $('#sala').hidden=false
+ pintar()
+}
+document.addEventListener('keydown',e=>{
+ if($('#sala').hidden||e.repeat)return
+ if(e.code==='ArrowLeft'||e.code==='KeyA')elegir((heroe+heroes.length-1)%heroes.length)
+ if(e.code==='ArrowRight'||e.code==='KeyD')elegir((heroe+1)%heroes.length)
+ if(e.code==='Enter'){e.preventDefault();$('#listo').click()}
+})
+function status(t){
+ $('#sala').hidden=true
+ msg.textContent=t
+ $('section').hidden=!t
+ img.hidden=$('main').hidden=!!t
+ if(t){frame='';reset();vaciar()}
+}
+let ctx,gain,until=0,playing=false,busy=false,wake
+function audio(bytes){
+ if(!ctx||!bytes.byteLength||ctx.state!=='running')return
+ const samples=new Int16Array(bytes), buf=ctx.createBuffer(1,samples.length,24000)
+ const channel=buf.getChannelData(0)
+ for(let i=0;i<samples.length;i++)channel[i]=samples[i]/32768
+ const now=ctx.currentTime
+ if(until>now+.14)return
+ if(until<now)until=now+.045
+ const src=ctx.createBufferSource()
+ src.buffer=buf;src.connect(gain);src.start(until);until+=buf.duration
+}
+$('#mute').onclick=()=>{
+ if(!ctx)return
+ ctx.resume()
+ gain.gain.value=gain.gain.value?0:1
+ $('#mute').textContent=gain.gain.value?'Sonido ON':'Sonido OFF'
+}
+function request(canal,mask,signal){
+ const eleccion=$('#sala').hidden?{}:{'X-Ronda':ronda,'X-Heroe':String(heroe),'X-Listo':listo?'1':'0'}
+ return fetch('/',{method:'POST',signal,headers:{...eleccion,'X-Cliente':id,'X-Clave':token,'X-Mando':String(mask),'X-Frame':frame,'X-Canal':canal}})
+}
+// Decodificar fuera del ciclo de dibujo. Hasta cuatro cuadros absorben pequeñas variaciones de red.
+const pantalla=img.getContext('2d',{alpha:false,desynchronized:true})
+const cola=[]
+let ciclo=0,ultimo=0,pendientes=0,raf=0
+function vaciar(){
+ ciclo++;ultimo=0
+ for(const b of cola)b.close()
+ cola.length=0
+}
+function dibujar(){
+ raf=playing && !document.hidden ? requestAnimationFrame(dibujar) : 0
+ const b=cola.shift()
+ if(!b)return
+ pantalla.drawImage(b,0,0,img.width,img.height)
+ b.close()
+ if(img.hidden)status('')
+}
+async function decodificar(datos,n,generacion){
+ if(pendientes>=3)return
+ pendientes++
+ try{
+ const b=await createImageBitmap(new Blob([datos],{type:'image/jpeg'}))
+ if(generacion!==ciclo||n<=ultimo||!playing||document.hidden){b.close();return}
+ ultimo=n
+ if(cola.length>=4)cola.shift().close()
+ cola.push(b)
+ if(!raf)raf=requestAnimationFrame(dibujar)
+ }finally{pendientes--}
+}
+async function video(){
+ busy=true
+ try{
+ while(playing && active && !document.hidden){
+ const ctrl=new AbortController()
+ let timer
+ const timeout=()=>{clearTimeout(timer);timer=setTimeout(()=>ctrl.abort(),1500)}
+ try{
+ timeout()
+ const r=await request('video',0,ctrl.signal)
+ if(r.status!==200)throw Error()
+ const reader=r.body.getReader()
+ const buffer=new Uint8Array(2*1024*1024), header=new DataView(buffer.buffer)
+ let used=0
+ while(playing && !document.hidden){
+ const {done,value}=await reader.read()
+ if(done)break
+ timeout()
+ buffer.set(value,used);used+=value.length
+ let offset=0
+ while(used-offset>=8){
+ const size=header.getUint32(offset)
+ if(size>buffer.length-8)throw Error()
+ if(used-offset<8+size)break
+ frame=String(header.getUint32(offset+4))
+ if(playing)decodificar(buffer.subarray(offset+8,offset+8+size),Number(frame),ciclo)
+ offset+=8+size
+ }
+ if(offset){
+ buffer.copyWithin(0,offset,used);used-=offset
+ }
+ }
+ }catch{}finally{clearTimeout(timer);ctrl.abort()}
+ await new Promise(done=>setTimeout(done,100))
+ }
+ }finally{busy=false}
+}
+async function poll(){
+ let delay=12
+ if(!document.hidden){
+ const mask=[...held.values()].reduce((a,b)=>a|b,taps);taps=0
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),800)
+ try{
+ const r=await request('control',mask,controller.signal)
+ playing=r.status===200
+ if(playing){
+ if(!$('#sala').hidden)status('Comienza la partida…')
+ if(!busy){busy=true;video()}
+ audio(await r.arrayBuffer())
+ }else if(r.status===202){if(r.headers.get('Content-Type')?.includes('application/json'))seleccion(await r.json());else status('Conectado. Inicia o reanuda Dos jugadores en la PC.');delay=120}
+ else{status(r.status===409?'J2 ya está ocupado.':'Escanea el QR actual del menú.');active=false;join.hidden=false}
+ }catch{playing=false;status('Reconectando…');delay=300}finally{clearTimeout(timer)}
+ }else delay=250
+ if(active)await new Promise(done=>{wake=done;setTimeout(done,delay)})
+ wake=null
+ if(active)poll()
+}
+for(const event of ['pointerdown','pointerup','keydown','keyup','visibilitychange'])
+ document.addEventListener(event,()=>wake?.())
+join.onclick=()=>{
+ try{
+ if(!ctx){
+ ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'})
+ gain=ctx.createGain();gain.connect(ctx.destination)
+ }
+ ctx.resume()
+ }catch{$('#mute').hidden=true}
+ active=true;join.hidden=true;status('Conectando…');poll()
+}
+</script></html>

@@ -18,12 +18,20 @@ pub struct Opciones {
     pub vibracion: bool,
     /// 0 automática; 1 alta, 2 media, 3 baja.
     pub calidad: u8,
+    /// Seguir la música del reproductor en vez de la del juego.
+    pub ajena: bool,
 }
 
 impl Default for Opciones {
     fn default() -> Self {
-        Opciones { efectos: 8, musica: 8, sensibilidad: 5, invertir: false, temblor: 2, destellos: true, vibracion: true, calidad: 0 }
+        Opciones { efectos: 8, musica: 8, sensibilidad: 5, invertir: false, temblor: 2, destellos: true, vibracion: true, calidad: 0, ajena: false }
     }
+}
+
+/// Donde se guardan récords y ajustes.
+pub fn carpeta() -> Option<PathBuf> {
+    let base = if cfg!(windows) { PathBuf::from(std::env::var_os("APPDATA")?) } else { PathBuf::from(std::env::var_os("HOME")?).join(".config") };
+    Some(base.join("duelo3d"))
 }
 
 #[derive(Resource, Default)]
@@ -40,7 +48,7 @@ pub struct RegistroPlugin;
 impl Plugin for RegistroPlugin {
     fn build(&self, app: &mut App) {
         let prueba = ["DUELO_CAPTURA", "DUELO_MEDIR"].iter().any(|v| std::env::var(v).is_ok());
-        let ruta = std::env::var_os("HOME").filter(|_| !prueba).map(|h| PathBuf::from(h).join(".config/duelo3d/registro.json"));
+        let ruta = carpeta().filter(|_| !prueba).map(|c| c.join("registro.json"));
         let r = Registro::abrir(ruta);
         app.insert_resource(r.opciones()).insert_resource(r).add_systems(Update, guardar_opciones.run_if(resource_changed::<Opciones>));
     }
@@ -81,13 +89,14 @@ impl Registro {
             destellos: b("destellos", d.destellos),
             vibracion: b("vibracion", d.vibracion),
             calidad: n("calidad", 3, d.calidad),
+            ajena: b("ajena", d.ajena),
         }
     }
 
     fn guardar_opciones(&mut self, o: &Opciones) {
         self.datos["opciones"] = json!({
             "efectos": o.efectos, "musica": o.musica, "sensibilidad": o.sensibilidad, "invertir": o.invertir,
-            "temblor": o.temblor, "destellos": o.destellos, "vibracion": o.vibracion, "calidad": o.calidad,
+            "temblor": o.temblor, "destellos": o.destellos, "vibracion": o.vibracion, "calidad": o.calidad, "ajena": o.ajena,
         });
         self.escribir();
     }

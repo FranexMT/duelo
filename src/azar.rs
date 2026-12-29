@@ -23,3 +23,9 @@ impl Azar {
         self.unidad() < p
     }
 }
+
+// Cada sistema visual y sonoro mantiene su propia secuencia local.
+// La simulación usa el recurso Azar inicializado por Reglas.
+impl Default for Azar {
+    fn default() -> Self { Self::new(3721) }
+}

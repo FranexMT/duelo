@@ -7,6 +7,10 @@ description = "Juego de combate 3D en tercera persona"
 [dependencies]
 bevy = { version = "0.18.1", default-features = false, features = ["3d", "wav"] }
 serde_json = "1"
+tiny_http = "0.12"
+jpeg-encoder = { version = "0.6", features = ["simd"] }
+qrcodegen = "1"
+getrandom = "0.3"
 
 [profile.dev]
 opt-level = 1

@@ -3,21 +3,26 @@ use bevy::prelude::*;
 use bevy::state::state_scoped::DespawnOnExit;
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
 
+use crate::botin::Iconos;
 use crate::actor::*;
-use crate::camara::{Camara, Fijado};
+use crate::camara::{Encuadre, Fijado, Ojos};
 use crate::compas::*;
 use crate::datos::*;
 use crate::efectos::COLOR_RANGO;
 use crate::escucha::{Escucha, TOQUES};
 use crate::entrada::*;
+use crate::jugador::mandos_de;
+use crate::lienzo::Capas;
+use crate::marcas::{COLOR_JUGADOR, Objetivo};
 use crate::partida::*;
 use crate::practica::{LECCIONES, Leccion};
+use crate::red::Red;
 use crate::registro::*;
 
 #[derive(Resource)]
-struct Fuentes {
-    titulo: Handle<Font>,
-    texto: Handle<Font>,
+pub(crate) struct Fuentes {
+    pub titulo: Handle<Font>,
+    pub texto: Handle<Font>,
 }
 
 impl FromWorld for Fuentes {
@@ -27,11 +32,11 @@ impl FromWorld for Fuentes {
     }
 }
 
-const ROJO: Color = Color::srgb(0.86, 0.20, 0.22);
-const HUESO: Color = Color::srgb(0.93, 0.90, 0.82);
-const GRIS: Color = Color::srgb(0.62, 0.60, 0.66);
-const ORO: Color = Color::srgb(1.0, 0.80, 0.38);
-const NOCHE: Color = Color::srgba(0.035, 0.03, 0.06, 0.82);
+pub(crate) const ROJO: Color = Color::srgb(0.86, 0.20, 0.22);
+pub(crate) const HUESO: Color = Color::srgb(0.93, 0.90, 0.82);
+pub(crate) const GRIS: Color = Color::srgb(0.62, 0.60, 0.66);
+pub(crate) const ORO: Color = Color::srgb(1.0, 0.80, 0.38);
+pub(crate) const NOCHE: Color = Color::srgba(0.035, 0.03, 0.06, 0.82);
 
 pub struct InterfazPlugin;
 
@@ -54,9 +59,10 @@ impl Plugin for InterfazPlugin {
                     navegar_opciones.run_if(in_state(Pantalla::Pausa).or(in_state(Pantalla::Fin))),
                     navegar_ajustes.run_if(in_state(Pantalla::Opciones)),
                     pausar.run_if(in_state(Pantalla::Juego)),
-                    (barras, avisos, anunciar, numeros_nuevos, barras_enemigas, mira).after(Simulacion).run_if(in_state(Pantalla::Juego)),
-                    (pista, cargas, marcador_ritmo, lista_remates, ofrecer, leccion).after(Simulacion).run_if(in_state(Pantalla::Juego)),
-                    subir_numeros,
+                    (barras, avisos, socorro, (anunciar, aviso_pausa).chain(), numeros_nuevos).after(Simulacion).run_if(in_state(Pantalla::Juego)),
+                    (barras_enemigas, mira).after(Encuadre).run_if(in_state(Pantalla::Juego)),
+                    (marcador_ritmo.run_if(solitario), lista_remates, ofrecer, leccion).after(Simulacion).run_if(in_state(Pantalla::Juego)),
+                    (subir_numeros, mover_suma).after(Encuadre),
                     cancion,
                     pantalla_completa,
                     ajustar_escala,
@@ -65,7 +71,7 @@ impl Plugin for InterfazPlugin {
     }
 }
 
-fn letra(f: &Handle<Font>, s: impl Into<String>, tam: f32, color: Color) -> impl Bundle {
+pub(crate) fn letra(f: &Handle<Font>, s: impl Into<String>, tam: f32, color: Color) -> impl Bundle {
     (Text::new(s), TextFont { font: f.clone(), font_size: tam, ..default() }, TextColor(color))
 }
 
@@ -84,6 +90,7 @@ fn pantalla_carga(mut commands: Commands, f: Res<Fuentes>) {
 
 #[derive(Resource)]
 struct Eleccion {
+    listo: Option<bool>,
     heroe: usize,
     rival: usize,
     dificultad: usize,
@@ -94,7 +101,7 @@ impl FromWorld for Eleccion {
     fn from_world(w: &mut World) -> Self {
         // La primera vez, el menú empieza en las lecciones.
         let sabe = w.get_resource::<Registro>().is_none_or(|r| r.aprendido());
-        Eleccion { heroe: 0, rival: 1, dificultad: 1, fila: if sabe { 0 } else { 4 } }
+        Eleccion { listo: None, heroe: 0, rival: 1, dificultad: 1, fila: if std::env::args_os().any(|a| a == "--mundo") { 10 } else if std::env::args_os().any(|a| a == "--local" || a == "--web") { 7 } else if sabe { 0 } else { 4 } }
     }
 }
 
@@ -116,7 +123,7 @@ enum Dato {
     Fila(usize),
 }
 
-const FILAS: [&str; 8] = ["La cripta", "Sin fin", "Duelo", "Dificultad", "Aprender a jugar", "Ver demostración", "Opciones", "Salir"];
+const FILAS: [&str; 12] = ["La cripta", "Sin fin", "Duelo", "Dificultad", "Aprender a jugar", "Ver demostración", "Opciones", "Dos jugadores: duelo", "Dos jugadores: oleadas", "En red: cada uno en su PC", "Mundo abierto", "Salir"];
 
 fn entrar_menu(
     mut commands: Commands,
@@ -125,12 +132,16 @@ fn entrar_menu(
     mut e: ResMut<Eleccion>,
     mut p: ResMut<Partida>,
     mut fijado: ResMut<Fijado>,
+    mut red: ResMut<Red>,
 ) {
     for v in &viejos {
         commands.entity(v).despawn();
     }
-    fijado.0 = None;
+    *fijado = Fijado::default();
     p.sala = 0;
+    if p.modo == Modo::Mundo { p.modo = Modo::Cripta; }
+    (p.local, p.juntos, p.vista) = (false, false, None);
+    red.colgar();
     // Obliga a `pintar_menu` a crear al héroe de muestra.
     e.set_changed();
     for (pos, color, fuerza) in [
@@ -150,13 +161,13 @@ fn entrar_menu(
         ))
         .with_children(|p| {
             p.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|p| {
-                p.spawn((letra(&f.titulo, "DUELO", 76.0, HUESO), TextShadow { offset: Vec2::splat(4.0), color: Color::BLACK }));
+                p.spawn((letra(&f.titulo, "DUELO", 62.0, HUESO), TextShadow { offset: Vec2::splat(4.0), color: Color::BLACK }));
                 p.spawn(letra(&f.texto, "La cripta del Rey de los Huesos", 22.0, ORO));
             });
-            p.spawn((Node { flex_direction: FlexDirection::Column, row_gap: px(1), width: px(430), padding: UiRect::all(px(6)), border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(Color::srgba(0.035, 0.03, 0.06, 0.6)))).with_children(|p| {
+            p.spawn((Node { flex_direction: FlexDirection::Column, row_gap: px(0), width: px(430), padding: UiRect::all(px(6)), border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(Color::srgba(0.035, 0.03, 0.06, 0.6)))).with_children(|p| {
                 for (i, s) in FILAS.iter().enumerate() {
-                    p.spawn((Button, Opcion(i), Node { padding: UiRect::axes(px(16), px(3)), ..default() }, BackgroundColor(Color::NONE)))
-                        .with_child((letra(&f.titulo, *s, 24.0, HUESO), Dato::Fila(i)));
+                    p.spawn((Button, Opcion(i), Node { padding: UiRect::axes(px(16), px(2)), ..default() }, BackgroundColor(Color::NONE)))
+                        .with_child((letra(&f.titulo, *s, 19.0, HUESO), Dato::Fila(i)));
                 }
             });
             p.spawn((
@@ -183,8 +194,11 @@ fn entrar_menu(
 
 #[allow(clippy::too_many_arguments)]
 fn navegar(
+    web: Option<Res<crate::navegador::Sala>>,
+    teclas: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
     entrada: Res<Entrada>,
+    mandos: Query<(Entity, &Gamepad)>,
     mut e: ResMut<Eleccion>,
     mut p: ResMut<Partida>,
     mut vuelve: ResMut<Vuelve>,
@@ -204,12 +218,16 @@ fn navegar(
             Interaction::None => {}
         }
     }
-    let lado = entrada.derecha as usize + entrada.izquierda as usize * 3;
+    let lado = entrada.derecha as usize + entrada.izquierda as usize * (HEROES.len() - 1);
     if lado > 0 {
+        // Con dos mandos, el primero elige por J1.
+        let suyo = teclas.any_just_pressed([KeyCode::KeyA, KeyCode::KeyD])
+            || mandos_de(0, true, &mandos).into_iter().filter_map(|e| mandos.get(e).ok()).any(|m| m.1.any_just_pressed([GamepadButton::DPadLeft, GamepadButton::DPadRight]) || m.1.left_stick().x.abs() > 0.6);
         match e.fila {
-            2 => e.rival = (e.rival + lado) % 4,
+            7 | 8 if suyo => e.heroe = (e.heroe + lado) % HEROES.len(),
+            2 | 7 | 8 => e.rival = (e.rival + lado) % HEROES.len(),
             3 => e.dificultad = (e.dificultad + if entrada.derecha { 1 } else { 2 }) % 3,
-            _ => e.heroe = (e.heroe + lado) % 4,
+            _ => e.heroe = (e.heroe + lado) % HEROES.len(),
         }
     }
     if entrada.abajo || entrada.arriba {
@@ -219,6 +237,13 @@ fn navegar(
         if *i == Interaction::Pressed {
             e.heroe = h.0;
         }
+    }
+    let invitado = web.as_ref().and_then(|s| s.seleccionar(e.heroe, e.rival));
+    let listo = invitado.map(|(_, listo)| listo);
+    if e.listo != listo { e.listo = listo; }
+    if matches!(e.fila, 7 | 8) && let Some((j, listo)) = invitado {
+        if e.rival != j { e.rival = j; }
+        if !listo { acepta = false; }
     }
     if p.dificultad as usize != e.dificultad {
         p.dificultad = Dificultad::TODAS[e.dificultad];
@@ -236,7 +261,11 @@ fn navegar(
             sig.set(Pantalla::Opciones);
             return;
         }
-        7 => {
+        9 => {
+            sig.set(Pantalla::Red);
+            return;
+        }
+        11 => {
             salir.write(AppExit::Success);
             return;
         }
@@ -244,7 +273,14 @@ fn navegar(
     }
     p.heroe = HEROES[e.heroe];
     p.rival = HEROES[e.rival];
-    p.modo = [Modo::Cripta, Modo::SinFin, Modo::Duelo, Modo::Cripta, Modo::Practica, Modo::Cripta][e.fila];
+    (p.local, p.juntos) = (matches!(e.fila, 7 | 8), e.fila == 8);
+    p.modo = match e.fila {
+        1 => Modo::SinFin,
+        2 | 7 => Modo::Duelo,
+        4 => Modo::Practica,
+        10 => Modo::Mundo,
+        _ => Modo::Cripta,
+    };
     p.automatico = e.fila == 5;
     commands.run_system_cached(empezar);
     sig.set(Pantalla::Juego);
@@ -283,6 +319,9 @@ fn pintar_menu(
             Dato::Arma => format!("{}   Vida {:.0}   Velocidad {:.1}{}", f.arma, f.vida, f.velocidad, if f.doble { "   Dos golpes por tiempo" } else { "" }),
             Dato::Fuerte => entrada.rellenar(&format!("{{F}}: {}", f.nombre_fuerte)),
             Dato::Especial => entrada.rellenar(&format!("{{Q}}: {}", f.nombre_especial)),
+            Dato::Record if e.fila == 10 => "Valle del Eclipse    Tres sellos, un rey    V abre el mapa".into(),
+            Dato::Record if matches!(e.fila, 7 | 8) && e.listo.is_some() => format!("J1 A/D  {}     J2  {}   ·   {}", f.nombre, HEROES[e.rival].ficha().nombre, if e.listo == Some(true) { "Listo · Enter para jugar" } else { "Eligiendo…" }),
+            Dato::Record if matches!(e.fila, 7 | 8) => format!("J1 (A y D): {}      J2 (flechas): {}", f.nombre, HEROES[e.rival].ficha().nombre),
             Dato::Record => {
                 let modo = if e.fila == 1 { Modo::SinFin } else if e.fila == 2 { Modo::Duelo } else { Modo::Cripta };
                 match registro.mejor(&Partida { modo, dificultad, heroe: clase, ..default() }) {
@@ -345,18 +384,47 @@ fn panel(commands: &mut Commands, f: &Fuentes, estado: Pantalla, titulo: &str, c
     });
 }
 
-fn pantalla_pausa(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>) {
+fn pantalla_pausa(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, mandos: Query<(Entity, &Gamepad)>) {
+    if p.mitades() {
+        let mut lineas = Vec::new();
+        for j in 0..2 {
+            let mando = !mandos_de(j, true, &mandos).is_empty();
+            let mueve = if mando { "la palanca" } else { ["WASD", "las flechas"][j] };
+            lineas.push(format!("J{}: se mueve con {mueve}", j + 1));
+            lineas.extend(controles(j, mando).split('\n').map(String::from));
+            lineas.push(String::new());
+        }
+        if p.versus() { lineas.push("Finta al cubrirte antes del impacto (12 de aguante). Tras esquivar justo, ataca de inmediato.".into()); }
+        lineas.push(if p.juntos {
+            "Si tu compañero cae, quédate a su lado para levantarlo    J1 gira la cámara con el ratón; J2, con coma y punto".into()
+        } else {
+            "Tras recibir un golpe normal, espera un instante y esquiva para salir (44 de aguante).".into()
+        });
+        lineas.push("Con un mando, lo lleva J2; con dos, uno cada uno".into());
+        panel(&mut commands, &f, Pantalla::Pausa, "Dos jugadores", HUESO, lineas, &["Continuar", "Opciones", "Salir al menú"]);
+        return;
+    }
     let mut l: Vec<String> = [
-        "{M}: moverse    {L}: ligero    {F}: fuerte    {Q}: especial",
-        "{E}: esquivar    {B}: bloquear, y justo a tiempo es una parada",
-        "Los ligeros a tiempo llenan tus cargas; el fuerte las gasta y pega más",
-        "P, N y B: pausa, siguiente y anterior    ¿No coincide? Toca T ocho veces al compás",
+        "{M}: moverse    {S}: saltar, y otra vez en el aire    {D}: deslizarse    {E}: esquivar    {B}: bloquear",
+        "{L}: ligero    {F}: fuerte    {Q}: especial    {F} en el aire: caer en picado    {L} al deslizarte: barrida",
+        "Tres ligeros a tiempo llenan las cargas; con ellas, el fuerte levanta al enemigo",
+        "Salta otra vez junto a una pared o columna para impulsarte, y cae sobre un enemigo para rebotar",
+        "Señal roja: esquiva o bloquea. Señal violeta: también puedes saltarla",
+        "Señal dorada: pulsa {B} en ese momento para un parry; tu siguiente golpe pega el doble",
+        "Las armas del suelo se recogen al pasar por encima; {G} lanza la que lleves",
+        "¿La música no coincide con las marcas? Toca T ocho veces al compás",
     ]
     .map(String::from)
     .into();
-    if !p.mejoras.is_empty() {
+    if p.local {
+        // Entre dos no hay racha.
+        l.retain(|s| !s.contains("a tiempo") && !s.contains("al compás"));
+        l.push(if p.invitado() { "La partida sigue mientras estás aquí" } else { "La partida está en pausa para los dos" }.into());
+    }
+    let mias = p.mejoras_de(p.vista.unwrap_or(0));
+    if !mias.is_empty() {
         let mut v: Vec<(&str, u32)> = Vec::new();
-        for m in &p.mejoras {
+        for m in mias {
             let n = m.texto().0;
             match v.iter_mut().find(|x| x.0 == n) {
                 Some(x) => x.1 += 1,
@@ -369,10 +437,47 @@ fn pantalla_pausa(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>) {
     panel(&mut commands, &f, Pantalla::Pausa, "Pausa", HUESO, l, &["Continuar", "Opciones", "Salir al menú"]);
 }
 
-fn pantalla_fin(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, compas: Res<Compas>, escucha: Res<Escucha>, mut r: ResMut<Registro>) {
+/// Solo quien creó la partida puede repetirla.
+fn opciones_fin(p: &Partida, otra: &'static str) -> &'static [&'static str] {
+    match otra {
+        _ if p.invitado() => &["Salir al menú"],
+        "Revancha" => &["Revancha", "Salir al menú"],
+        _ => &["Otra vez", "Salir al menú"],
+    }
+}
+
+fn con_espera(p: &Partida, mut l: Vec<String>) -> Vec<String> {
+    if p.invitado() {
+        l.push("Tu amigo puede empezar otra: espera aquí".into());
+    }
+    l
+}
+
+fn pantalla_fin(web: Option<Res<crate::navegador::Sala>>, mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, compas: Res<Compas>, escucha: Res<Escucha>, mut r: ResMut<Registro>) {
     if p.modo == Modo::Practica {
-        let l = vec!["Ya sabes lo básico: tres ligeros, un fuerte, y defiéndete a tiempo".into(), "Pon tu música y entra en la cripta".into()];
+        let l = vec!["Ya sabes lo básico: tres ligeros, un fuerte, y defiéndete a tiempo".into(), "La cripta te espera".into()];
         panel(&mut commands, &f, Pantalla::Fin, "¡Listo!", ORO, l, &["Repetir", "Salir al menú"]);
+        return;
+    }
+    if p.local && p.juntos {
+        let (t, c) = if p.victoria { ("Victoria", ORO) } else { ("Han caído", ROJO) };
+        let l = vec![
+            format!("{} y {}    Dificultad {}", p.heroe.ficha().nombre, p.rival.ficha().nombre, p.dificultad.nombre()),
+            format!("Oleada {} de {}    Enemigos vencidos {}", p.oleada, p.total_oleadas(), p.bajas),
+            format!("Tiempo {}:{:02}", p.tiempo as u32 / 60, p.tiempo as u32 % 60),
+        ];
+        panel(&mut commands, &f, Pantalla::Fin, t, c, con_espera(&p, l), opciones_fin(&p, "Otra vez"));
+        return;
+    }
+    if p.local {
+        if p.versus() && p.mitades() && web.is_some() {
+            commands.spawn((DespawnOnExit(Pantalla::Fin), GlobalZIndex(8), Node {position_type:PositionType::Absolute, bottom:percent(8),width:percent(100),justify_content:JustifyContent::Center,..default()}))
+                .with_child((letra(&f.titulo, "", 24.0, ORO), Revancha));
+        }
+        let titulo = if let (Some(v), false) = (p.vista, p.empate) {
+            if p.victoria == (v == 0) { "Has ganado" } else { "Has perdido" }
+        } else if p.empate { "Empate" } else if p.victoria { "Gana J1" } else { "Gana J2" };
+        panel(&mut commands, &f, Pantalla::Fin, titulo, ORO, con_espera(&p, vec![format!("{} contra {}", p.heroe.ficha().nombre, p.rival.ficha().nombre)]), opciones_fin(&p, "Revancha"));
         return;
     }
     let (t, c) = if p.victoria { ("Victoria", ORO) } else { ("Has caído", ROJO) };
@@ -381,12 +486,17 @@ fn pantalla_fin(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, compas
     let mut l = vec![format!("{puntos} puntos    Dificultad {}", p.dificultad.nombre())];
     l.extend(r.nuevo.iter().cloned());
     let notas = compas.perfectos + compas.buenas;
-    if notas > 0 {
-        let total = notas + compas.fallos;
+    let total = notas + compas.fallos;
+    if total > 0 {
         l.push(format!("A tiempo {} %    Perfectas {}    Mejor racha {}", notas * 100 / total, compas.perfectos, compas.racha_max));
+    }
+    if compas.fallos > 0 {
+        l.push(format!("Pronto {}    Tarde {}    Pulsos repetidos {}", compas.pronto, compas.tarde, compas.repetidos()));
+        if let Some(pista) = compas.consejo() { l.push(pista.into()); }
     }
     l.push(format!("Tiempo {}:{:02}    Mejor combo {}", p.tiempo as u32 / 60, p.tiempo as u32 % 60, p.combo_max));
     match p.modo {
+        Modo::Mundo => l.push(format!("Valle del Eclipse    Sellos {}/3    Ecos {}/3    Bajas {}", p.viaje.sellos(), p.viaje.ecos(), p.bajas)),
         Modo::Cripta => l.push(format!("Oleada {} de {}    Enemigos vencidos {}", p.oleada, p.total_oleadas(), p.bajas)),
         Modo::SinFin => l.push(format!("Llegaste a la oleada {}    Enemigos vencidos {}", p.oleada, p.bajas)),
         _ => {}
@@ -394,8 +504,15 @@ fn pantalla_fin(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, compas
     panel(&mut commands, &f, Pantalla::Fin, t, c, l, &["Otra vez", "Salir al menú"]);
 }
 
+#[derive(Component)]
+struct Revancha;
+
 #[allow(clippy::too_many_arguments)]
 fn navegar_opciones(
+    web: Option<Res<crate::navegador::Sala>>,
+    mut e: ResMut<Eleccion>,
+    mut p: ResMut<Partida>,
+    mut cartel: Query<&mut Text, With<Revancha>>,
     mut commands: Commands,
     entrada: Res<Entrada>,
     mandos: Query<&Gamepad>,
@@ -420,6 +537,24 @@ fn navegar_opciones(
         b.0 = if o.0 == fila.0 { ROJO } else { Color::NONE };
     }
     let pausa = *pantalla.get() == Pantalla::Pausa;
+    if !pausa && p.mitades() && p.versus() && let Some(s) = web {
+        if entrada.derecha || entrada.izquierda {
+            e.heroe = (e.heroe + if entrada.derecha {1} else {HEROES.len()-1}) % HEROES.len();
+        }
+        let invitado = s.seleccionar(e.heroe, e.rival);
+        if let Some((j, _)) = invitado { e.rival = j; }
+        let listo = invitado.is_none_or(|(_, listo)| listo);
+        if let Ok(mut t) = cartel.single_mut() {
+            let [a,b] = s.puntos();
+            let estado = if listo { "Enter para confirmar" } else { "J2 está eligiendo" };
+            t.0 = format!("{a} – {b}    J1 A/D  {}    J2  {}    ·    {estado}", HEROES[e.heroe].ficha().nombre, HEROES[e.rival].ficha().nombre);
+        }
+        if acepta && fila.0 == 0 {
+            if !listo { return; }
+            p.heroe = HEROES[e.heroe];
+            p.rival = HEROES[e.rival];
+        }
+    }
     if pausa && (entrada.atras || mandos.iter().any(|m| m.just_pressed(GamepadButton::Start))) {
         sig.set(Pantalla::Juego);
     } else if acepta && fila.0 + 1 == n {
@@ -438,7 +573,7 @@ fn navegar_opciones(
 #[derive(Component)]
 struct Valor(usize);
 
-const AJUSTES: [&str; 10] = [
+const AJUSTES: [&str; 11] = [
     "Efectos de sonido",
     "Música del juego",
     "Sensibilidad de la cámara",
@@ -448,6 +583,7 @@ const AJUSTES: [&str; 10] = [
     "Vibración del mando",
     "Calidad gráfica",
     "Retraso del sonido",
+    "Música que manda",
     "Volver",
 ];
 
@@ -459,7 +595,7 @@ fn pantalla_opciones(mut commands: Commands, f: Res<Fuentes>) {
             p.spawn((
                 Button,
                 Opcion(i),
-                Node { padding: UiRect::axes(px(20), px(5)), width: px(620), justify_content: JustifyContent::SpaceBetween, ..default() },
+                Node { padding: UiRect::axes(px(20), px(3)), width: px(620), justify_content: JustifyContent::SpaceBetween, ..default() },
                 BackgroundColor(Color::NONE),
             ))
             .with_children(|p| {
@@ -516,6 +652,7 @@ fn navegar_ajustes(
             5 => x.destellos = !x.destellos,
             6 => x.vibracion = !x.vibracion,
             7 => x.calidad = mover(x.calidad, 0, 3),
+            9 => x.ajena = !x.ajena,
             8 => escucha.ajustar(if lado == 0 { 0.01 } else { lado as f32 * 0.01 }),
             _ => {}
         }
@@ -533,6 +670,7 @@ fn navegar_ajustes(
             6 => si(o.vibracion),
             7 => ["Automática", "Alta", "Media", "Baja"][o.calidad as usize].into(),
             8 => format!("{:+.0} ms", escucha.ajuste * 1000.0),
+            9 => if o.ajena { "Spotify o YouTube Music" } else { "La del juego" }.into(),
             _ => String::new(),
         };
         if t.0 != s {
@@ -550,7 +688,7 @@ fn pausar(
     mut sig: ResMut<NextState<Pantalla>>,
 ) {
     // Al cambiar de ventana se pausa solo y se suelta el ratón.
-    let ausente = !ventana.focused && captura.is_none() && !p.automatico && p.tiempo > 0.5;
+    let ausente = !ventana.focused && captura.is_none() && !p.automatico && p.vista.is_none() && p.tiempo > 0.5;
     let pulsa = ausente || teclas.just_pressed(KeyCode::Escape) || mandos.iter().any(|m| m.just_pressed(GamepadButton::Start));
     if p.t_final.is_some_and(|t| t > if p.victoria { 3.0 } else { 2.2 }) {
         sig.set(Pantalla::Fin);
@@ -588,7 +726,7 @@ struct Hud;
 #[derive(Component)]
 struct Mira;
 
-fn barra(p: &mut RelatedSpawnerCommands<ChildOf>, ancho: f32, alto: f32, color: Color, tipo: Barra, lenta: Option<Barra>) {
+fn barra(p: &mut RelatedSpawnerCommands<ChildOf>, de: usize, ancho: f32, alto: f32, color: Color, tipo: Barra, lenta: Option<Barra>) {
     p.spawn((
         Node { width: px(ancho), height: px(alto), padding: UiRect::all(px(2)), border_radius: BorderRadius::all(px(3)), ..default() },
         BackgroundColor(NOCHE),
@@ -597,14 +735,14 @@ fn barra(p: &mut RelatedSpawnerCommands<ChildOf>, ancho: f32, alto: f32, color: 
         p.spawn(Node { width: percent(100), height: percent(100), ..default() }).with_children(|p| {
             let nodo = Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), border_radius: BorderRadius::all(px(2)), ..default() };
             if let Some(l) = lenta {
-                p.spawn((nodo.clone(), BackgroundColor(Color::srgb(0.95, 0.72, 0.45)), l));
+                p.spawn((nodo.clone(), BackgroundColor(Color::srgb(0.95, 0.72, 0.45)), l, De(de)));
             }
-            p.spawn((nodo, BackgroundColor(color), tipo));
+            p.spawn((nodo, BackgroundColor(color), tipo, De(de)));
         });
     });
 }
 
-fn crear_hud(mut commands: Commands, f: Res<Fuentes>, viejo: Query<Entity, With<Hud>>, p: Res<Partida>) {
+fn crear_hud(web: Option<Res<crate::navegador::Vista>>, mut commands: Commands, f: Res<Fuentes>, viejo: Query<Entity, With<Hud>>, p: Res<Partida>) {
     // Al volver de la pausa el marcador sigue ahí.
     if p.tiempo > 0.0 && !viejo.is_empty() {
         return;
@@ -612,51 +750,104 @@ fn crear_hud(mut commands: Commands, f: Res<Fuentes>, viejo: Query<Entity, With<
     for v in &viejo {
         commands.entity(v).despawn();
     }
-    let ficha = p.heroe.ficha();
+    let n = p.vistas().len();
     let raiz = Node { width: percent(100), height: percent(100), position_type: PositionType::Absolute, ..default() };
+    for (j, ficha) in [p.heroe.ficha(), p.rival.ficha()].into_iter().enumerate().filter(|x| p.vistas().contains(&x.0)) {
+        let nodo = Node { left: percent(if n > 1 { 50 * j as i32 } else { 0 }), width: percent(100 / n as i32), overflow: Overflow::clip(), ..raiz.clone() };
+        commands.spawn((nodo, Hud, DePartida, De(j), crate::navegador::Panel))
+            .with_children(|r| marcador(r, &f, &p, j, ficha, web.is_some() && p.mitades()));
+    }
     commands.spawn((raiz, Hud, DePartida)).with_children(|r| {
-        r.spawn(Node { position_type: PositionType::Absolute, left: px(34), bottom: px(30), flex_direction: FlexDirection::Column, row_gap: px(5), ..default() })
-            .with_children(|p| {
-                p.spawn((letra(&f.titulo, ficha.nombre, 28.0, HUESO), TextShadow::default()));
-                barra(p, 360.0, 22.0, Color::srgb(0.80, 0.16, 0.18), Barra::Vida, Some(Barra::VidaLenta));
-                barra(p, 300.0, 12.0, Color::srgb(0.42, 0.78, 0.36), Barra::Aguante, None);
-                let c = ficha.color;
-                barra(p, 300.0, 12.0, Color::linear_rgb(c[0], c[1], c[2]), Barra::Energia, None);
-                p.spawn((letra(&f.texto, "", 15.0, GRIS), Plantilla(format!("{{Q}}: {} (media barra)", ficha.nombre_especial))));
-            });
-        r.spawn(Node { position_type: PositionType::Absolute, top: px(24), right: px(34), ..default() })
-            .with_child((letra(&f.titulo, "", 26.0, HUESO), TextShadow::default(), TextLayout::new_with_justify(Justify::Right), Oleada));
-        r.spawn((Node { position_type: PositionType::Absolute, right: px(60), top: percent(38), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() }, Combo))
-            .with_children(|p| {
-                p.spawn((letra(&f.titulo, "", 64.0, ORO), TextShadow::default(), ComboTexto));
-            });
+        r.spawn(if p.mitades() {
+            Node { position_type: PositionType::Absolute, top: px(12), width: percent(100), justify_content: JustifyContent::Center, ..default() }
+        } else {
+            Node { position_type: PositionType::Absolute, top: px(24), right: px(34), ..default() }
+        })
+        .with_child((letra(&f.titulo, "", 26.0, HUESO), TextShadow::default(), TextLayout::new_with_justify(if p.mitades() { Justify::Center } else { Justify::Right }), Oleada));
         r.spawn((
-            Node { position_type: PositionType::Absolute, top: px(30), width: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(5), ..default() },
+            Node { position_type: PositionType::Absolute, top: px(if p.mitades() { 48 } else { 30 }), width: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(5), ..default() },
             Visibility::Hidden,
             PanelJefe,
         ))
         .with_children(|p| {
             p.spawn((letra(&f.titulo, "", 30.0, HUESO), TextShadow::default(), NombreJefe));
-            barra(p, 620.0, 18.0, Color::srgb(0.78, 0.12, 0.10), Barra::Jefe, Some(Barra::JefeLenta));
+            barra(p, 0, 620.0, 18.0, Color::srgb(0.78, 0.12, 0.10), Barra::Jefe, Some(Barra::JefeLenta));
         });
-        r.spawn(Node { position_type: PositionType::Absolute, top: percent(24), width: percent(100), justify_content: JustifyContent::Center, ..default() })
-            .with_child((letra(&f.titulo, "", 76.0, HUESO), TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK }, Aviso(0.0)));
         if p.automatico {
             r.spawn(Node { position_type: PositionType::Absolute, top: px(24), left: px(34), ..default() })
                 .with_child(letra(&f.texto, "Demostración    Esc para volver", 20.0, GRIS));
         }
-        crear_pista(r, &f);
+        if !p.local {
+            r.spawn((Node { position_type: PositionType::Absolute, right: px(60), top: percent(38), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() }, Combo))
+                .with_children(|p| {
+                    p.spawn((letra(&f.titulo, "", 64.0, ORO), TextShadow::default(), ComboTexto));
+                });
+            crear_racha(r, &f);
+        }
         if p.modo == Modo::Practica {
             r.spawn(Node { position_type: PositionType::Absolute, top: px(70), width: percent(100), justify_content: JustifyContent::Center, ..default() })
                 .with_child((letra(&f.titulo, "", 30.0, HUESO), TextShadow::default(), TextLayout::new_with_justify(Justify::Center), Plantilla(String::new()), Ensena));
         }
-        r.spawn((
-            Node { position_type: PositionType::Absolute, width: px(16), height: px(16), border: UiRect::all(px(3)), border_radius: BorderRadius::all(px(8)), ..default() },
-            BorderColor::all(ORO),
-            Visibility::Hidden,
-            Mira,
-        ));
     });
+}
+
+/// Vida, energía, objetos y avisos de un jugador, dentro de su parte de la ventana.
+fn marcador(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes, p: &Partida, j: usize, ficha: &Ficha, web: bool) {
+    let invitado = web && j == 1;
+    if p.versus() && web {
+        let rival = if j == 0 { p.rival } else { p.heroe };
+        r.spawn(Node { position_type: PositionType::Absolute, right: px(22), top: px(if invitado {76} else {22}), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap:px(5), ..default() })
+            .with_children(|r| {
+                r.spawn((letra(&f.titulo, format!("J{}  {}", 2-j, rival.ficha().nombre), 22.0, HUESO), TextShadow::default()));
+                barra(r, 1-j, 248.0, 14.0, ROJO, Barra::Vida, Some(Barra::VidaLenta));
+                barra(r, 1-j, 248.0, 8.0, Color::srgb(0.42, 0.78, 0.36), Barra::Aguante, None);
+            });
+    }
+    let borde = if p.mitades() { 22 } else { 34 };
+    r.spawn(Node { position_type: PositionType::Absolute, left: px(borde), top: if invitado { px(12) } else { Val::Auto }, bottom: if invitado { Val::Auto } else { px(borde - 4) }, flex_direction: FlexDirection::Column, row_gap: px(5), ..default() })
+        .with_children(|r| {
+            r.spawn((Node { column_gap: px(6), row_gap: px(6), flex_wrap: FlexWrap::Wrap, max_width: px(420), ..default() }, crate::botin::Bolsa, De(j)));
+            r.spawn((Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }, crate::botin::EnMano, De(j)));
+            let (nombre, color) = if p.local { (format!("J{}  {}", j + 1, ficha.nombre), COLOR_JUGADOR[j]) } else { (ficha.nombre.into(), HUESO) };
+            r.spawn((letra(&f.titulo, nombre, 28.0, color), TextShadow::default()));
+            barra(r, j, 360.0, 22.0, Color::srgb(0.80, 0.16, 0.18), Barra::Vida, Some(Barra::VidaLenta));
+            barra(r, j, 300.0, 12.0, Color::srgb(0.42, 0.78, 0.36), Barra::Aguante, None);
+            let c = ficha.color;
+            barra(r, j, 300.0, 12.0, Color::linear_rgb(c[0], c[1], c[2]), Barra::Energia, None);
+            r.spawn((letra(&f.texto, "", 15.0, if p.mitades() { HUESO } else { GRIS }), TextShadow { offset: Vec2::splat(1.5), color: if p.mitades() { Color::BLACK } else { Color::NONE } }, Plantilla(String::new()), crate::botin::Ayuda, De(j)));
+        });
+    r.spawn(Node { position_type: PositionType::Absolute, top: percent(24), width: percent(100), justify_content: JustifyContent::Center, ..default() })
+        .with_child((letra(&f.titulo, "", if p.mitades() { 46.0 } else { 76.0 }, HUESO), TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK }, Aviso(0.0), De(j)));
+    if p.local {
+        r.spawn(Node { position_type: PositionType::Absolute, top: percent(36), width: percent(100), justify_content: JustifyContent::Center, ..default() })
+            .with_child((letra(&f.titulo, "", 25.0, HUESO), TextShadow::default(), TextLayout::new_with_justify(Justify::Center), Socorro, De(j)));
+    }
+    r.spawn((
+        Node { position_type: PositionType::Absolute, width: px(16), height: px(16), border: UiRect::all(px(3)), border_radius: BorderRadius::all(px(8)), ..default() },
+        BorderColor::all(ORO),
+        Visibility::Hidden,
+        Mira,
+        De(j),
+    ));
+}
+
+/// Qué hacer cuando cae uno de los dos.
+#[derive(Component)]
+struct Socorro;
+
+fn socorro(p: Res<Partida>, heroes: Query<(&Actor, &De)>, mut q: Query<(&mut Text, &De), With<Socorro>>) {
+    let caido = heroes.iter().find(|h| !h.0.vivo()).map(|h| h.1.0).filter(|_| p.juntos && p.t_final.is_none());
+    for (mut t, de) in &mut q {
+        let s = match caido {
+            None => String::new(),
+            Some(_) if p.auxilio > 0.0 => format!("Levantando... {:.0} %", (p.auxilio / LEVANTAR * 100.0).min(100.0)),
+            Some(j) if j == de.0 => format!("Has caído. J{} puede levantarte", 2 - j),
+            Some(j) => format!("J{} ha caído. Quédate a su lado para levantarlo", j + 1),
+        };
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
 }
 
 fn jefe<'a>(p: &Partida, mut otros: impl Iterator<Item = &'a Actor>) -> Option<&'a Actor> {
@@ -667,13 +858,12 @@ fn jefe<'a>(p: &Partida, mut otros: impl Iterator<Item = &'a Actor>) -> Option<&
 fn barras(
     real: Res<Time<Real>>,
     p: Res<Partida>,
-    heroe: Query<&Actor, With<Jugador>>,
-    otros: Query<&Actor, Without<Jugador>>,
-    mut q: Query<(&Barra, &mut Node)>,
+    heroes: Query<(&Actor, &De)>,
+    otros: Query<&Actor, Ajeno>,
+    mut q: Query<(&Barra, &De, &mut Node)>,
     mut panel: Single<&mut Visibility, With<PanelJefe>>,
     mut nombre: Single<&mut Text, With<NombreJefe>>,
 ) {
-    let Ok(h) = heroe.single() else { return };
     let j = jefe(&p, otros.iter());
     panel.set_if_neq(if j.is_some() { Visibility::Inherited } else { Visibility::Hidden });
     if let Some(j) = j
@@ -682,7 +872,8 @@ fn barras(
         nombre.0 = j.clase.ficha().nombre.into();
     }
     let vida_jefe = j.map_or(0.0, |j| j.vida / j.vida_max);
-    for (b, mut n) in &mut q {
+    for (b, de, mut n) in &mut q {
+        let Some((h, _)) = heroes.iter().find(|h| h.1 == de) else { continue };
         let (meta, lenta) = match b {
             Barra::Vida => (h.vida / h.vida_max, false),
             Barra::VidaLenta => (h.vida / h.vida_max, true),
@@ -700,20 +891,23 @@ fn barras(
 fn avisos(
     p: Res<Partida>,
     c: Res<Compas>,
-    otros: Query<&Actor, Without<Jugador>>,
+    otros: Query<&Actor, Ajeno>,
     mut oleada: Single<&mut Text, (With<Oleada>, Without<ComboTexto>)>,
-    mut combo: Single<(&mut Text, &mut TextColor), With<ComboTexto>>,
+    combo: Option<Single<(&mut Text, &mut TextColor), With<ComboTexto>>>,
 ) {
     let vivos = otros.iter().filter(|a| a.vivo()).count();
     let s = match p.modo {
+        Modo::Mundo => String::new(),
         Modo::Duelo | Modo::Practica => String::new(),
         _ if p.oleada == 0 => "Prepárate".into(),
+        _ if p.local => format!("Oleada {} de {}    Quedan {}", p.oleada, p.total_oleadas(), vivos + p.cola.len()),
         Modo::SinFin => format!("Oleada {}    Quedan {}\n{} puntos", p.oleada, vivos + p.cola.len(), c.puntos),
         _ => format!("Oleada {} de {}    Quedan {}\n{} puntos", p.oleada, p.total_oleadas(), vivos + p.cola.len(), c.puntos),
     };
     if oleada.0 != s {
         oleada.0 = s;
     }
+    let Some(mut combo) = combo else { return };
     let s = if p.combo >= 2 && p.t_combo > 0.1 { format!("{} golpes", p.combo) } else { String::new() };
     if combo.0.0 != s {
         combo.0.0 = s;
@@ -721,37 +915,55 @@ fn avisos(
     combo.1.0 = ORO.with_alpha((p.t_combo * 2.0).clamp(0.0, 1.0));
 }
 
+/// En red, avisa de que quien lleva la partida la ha pausado.
+fn aviso_pausa(red: Res<Red>, mut q: Query<(&mut Text, &mut TextColor, &mut Aviso)>) {
+    if red.pausado {
+        for (mut t, mut c, mut a) in &mut q {
+            t.0 = "En pausa".into();
+            c.0 = HUESO;
+            a.0 = 0.3;
+        }
+    }
+}
+
 fn anunciar(
     real: Res<Time<Real>>,
     p: Res<Partida>,
     mut sucesos: MessageReader<Suceso>,
     mut previo: Local<(usize, bool)>,
-    mut q: Single<(&mut Text, &mut TextColor, &mut Aviso)>,
+    heroes: Query<(&Transform, &De), With<Actor>>,
+    mut q: Query<(&mut Text, &mut TextColor, &mut Aviso, &De)>,
 ) {
-    let (texto, color, aviso) = &mut *q;
-    let mut decir = |s: &str, c: Color, dura: f32| {
-        texto.0 = s.into();
-        color.0 = c;
-        aviso.0 = dura;
+    // Con `donde`, solo se entera el jugador más cercano: a quien le pasa.
+    let mut decir_a = |donde: Option<Vec3>, s: &str, c: Color, dura: f32| {
+        let quien = donde.and_then(|p| heroes.iter().min_by(|a, b| a.0.translation.distance_squared(p).total_cmp(&b.0.translation.distance_squared(p)))).map(|h| h.1);
+        for (mut texto, mut color, mut aviso, _) in q.iter_mut().filter(|a| quien.is_none_or(|d| d == a.3)) {
+            texto.0 = s.into();
+            color.0 = c;
+            aviso.0 = dura;
+        }
     };
     for s in sucesos.read() {
         match s {
-            Suceso::Parada { heroe: true, .. } => decir("¡Parada!", ORO, 0.7),
-            Suceso::EsquivaPerfecta { heroe: true, .. } => decir("Esquiva perfecta", Color::srgb(0.65, 0.85, 1.0), 0.7),
+            Suceso::Parada { heroe, pos } if *heroe || p.versus() => decir_a(Some(*pos), "¡Parry! Contraataca", ORO, 0.9),
+            Suceso::EsquivaPerfecta { heroe, pos } if *heroe || p.versus() => decir_a(Some(*pos), if p.versus() { "¡Esquiva! Ataca ya" } else { "Esquiva perfecta" }, Color::srgb(0.65, 0.85, 1.0), 0.7),
             Suceso::Remate { remate, .. } => {
                 if let Some(r) = REMATES.iter().find(|r| r.0 == *remate) {
-                    decir(&format!("¡{}!", r.1), ORO, 1.0);
+                    decir_a(None, &format!("¡{}!", r.1), ORO, 1.0);
                 }
             }
-            Suceso::GuardiaRota { .. } => decir("Guardia rota", ROJO, 0.9),
+            Suceso::GuardiaRota { pos } => decir_a(Some(*pos), "Guardia rota", ROJO, 0.9),
             _ => {}
         }
     }
+    let mut decir = |s: &str, c, dura| decir_a(None, s, c, dura);
     let ahora = (p.oleada, p.t_final.is_some());
     if ahora != *previo {
         *previo = ahora;
         match (p.t_final.is_some(), p.modo) {
+            (true, Modo::Mundo) if p.victoria => decir("El valle es libre", ORO, 3.0),
             (true, Modo::Cripta) if p.victoria => decir("La cripta calla", ORO, 3.0),
+            (true, _) if p.local => {}
             (true, Modo::Duelo) if p.victoria => decir("Duelo ganado", ORO, 3.0),
             (true, _) => {}
             (_, Modo::Duelo) if p.oleada == 1 => decir("¡En guardia!", HUESO, 1.8),
@@ -762,23 +974,18 @@ fn anunciar(
             _ => {}
         }
     }
-    aviso.0 = (aviso.0 - real.delta_secs()).max(0.0);
-    if aviso.0 <= 0.0 && !texto.0.is_empty() {
-        // La sombra no sigue al alfa del texto: hay que vaciarlo.
-        texto.0.clear();
+    for (mut texto, mut color, mut aviso, _) in &mut q {
+        aviso.0 = (aviso.0 - real.delta_secs()).max(0.0);
+        if aviso.0 <= 0.0 && !texto.0.is_empty() {
+            // La sombra no sigue al alfa del texto: hay que vaciarlo.
+            texto.0.clear();
+        }
+        color.0 = color.0.with_alpha((aviso.0 * 3.0).min(1.0));
     }
-    color.0 = color.0.with_alpha((aviso.0 * 3.0).min(1.0));
 }
 
 // ---------- Ritmo ----------
 
-#[derive(Component)]
-struct Pista;
-/// Marca que viaja hacia el centro: (medios tiempos por delante, lado).
-#[derive(Component)]
-struct Marca(i64, f32);
-#[derive(Component)]
-struct Centro;
 #[derive(Component)]
 struct Rango;
 #[derive(Component)]
@@ -789,48 +996,7 @@ struct Simbolo(usize, usize);
 #[derive(Component)]
 struct Cancion;
 
-/// Medio ancho de la pista y cuántos tiempos se ven venir.
-const PISTA: f32 = 230.0;
-const VISTA: i64 = 4;
-
-fn crear_pista(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
-    r.spawn((
-        Node { position_type: PositionType::Absolute, bottom: px(34), width: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(4), ..default() },
-        Visibility::Hidden,
-        Pista,
-    ))
-    .with_children(|p| {
-        // Cargas para el golpe fuerte.
-        p.spawn(Node { column_gap: px(7), ..default() }).with_children(|p| {
-            for i in 0..CARGAS_MAX {
-                p.spawn((
-                    Node { width: px(34), height: px(9), border_radius: BorderRadius::all(px(4)), ..default() },
-                    BackgroundColor(NOCHE),
-                    Carga(i),
-                ));
-            }
-        });
-        p.spawn((
-            Node { width: px(PISTA * 2.0), height: px(44), border_radius: BorderRadius::all(px(4)), ..default() },
-            BackgroundColor(Color::srgba(0.035, 0.03, 0.06, 0.55)),
-        ))
-        .with_children(|p| {
-            for i in 0..VISTA * 2 {
-                for lado in [-1.0, 1.0] {
-                    p.spawn((
-                        Node { position_type: PositionType::Absolute, width: px(6), height: px(28), top: px(8), border_radius: BorderRadius::all(px(3)), ..default() },
-                        BackgroundColor(HUESO),
-                        Marca(i, lado),
-                    ));
-                }
-            }
-            p.spawn((
-                Node { position_type: PositionType::Absolute, border: UiRect::all(px(3)), border_radius: BorderRadius::all(px(30)), ..default() },
-                BorderColor::all(ORO),
-                Centro,
-            ));
-        });
-    });
+fn crear_racha(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
     r.spawn(Node { position_type: PositionType::Absolute, right: px(60), top: percent(50), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() })
         .with_children(|p| {
             p.spawn((letra(&f.titulo, "", 88.0, HUESO), TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK }, Rango));
@@ -848,6 +1014,9 @@ fn crear_pista(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
                                 Accion::Fuerte => "{f}",
                                 Accion::Esquivar => "{e}",
                                 Accion::Especial => "{Q}",
+                                Accion::Saltar => "{S}",
+                                Accion::Deslizar => "{D}",
+                                Accion::Lanzar => "{G}",
                             };
                             p.spawn((
                                 Node { width: px(38), height: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border_radius: BorderRadius::all(px(3)), ..default() },
@@ -863,55 +1032,53 @@ fn crear_pista(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
 }
 
 #[derive(Component)]
-struct Carga(u32);
-
-fn cargas(c: Res<Compas>, mut q: Query<(&Carga, &mut BackgroundColor)>) {
-    let llenas = c.cargas == CARGAS_MAX;
-    for (n, mut b) in &mut q {
-        let color = if n.0 < c.cargas { if llenas { ORO } else { HUESO } } else { NOCHE };
-        if b.0 != color {
-            b.0 = color;
-        }
-    }
-}
-
-#[derive(Component)]
 struct Cartas;
 
-/// Tres mejoras entre las que elegir al limpiar una oleada.
-fn ofrecer(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, ya: Query<Entity, With<Cartas>>) {
-    let Some(oferta) = p.oferta.filter(|_| !p.automatico) else {
-        for e in &ya {
-            commands.entity(e).despawn();
+/// Tres mejoras entre las que elegir al limpiar una oleada; con dos jugadores, cada
+/// uno en su parte y a su aire.
+fn ofrecer(mut commands: Commands, f: Res<Fuentes>, iconos: Res<Iconos>, p: Res<Partida>, mandos: Query<(Entity, &Gamepad)>, ya: Query<(Entity, &De), With<Cartas>>) {
+    for j in 0..2 {
+        let elegida = if j == 0 { p.elige } else { p.elige2 };
+        let puestas = ya.iter().find(|c| c.1.0 == j);
+        let Some(oferta) = p.oferta.filter(|_| !p.automatico && p.vistas().contains(&j) && elegida.is_none()) else {
+            if let Some((e, _)) = puestas {
+                commands.entity(e).despawn();
+            }
+            continue;
+        };
+        if puestas.is_some() {
+            continue;
         }
-        return;
-    };
-    if !ya.is_empty() {
-        return;
-    }
-    commands
-        .spawn((
-            Node { position_type: PositionType::Absolute, width: percent(100), top: percent(26), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(12), ..default() },
-            Cartas,
-            DePartida,
-        ))
-        .with_children(|r| {
-            r.spawn((letra(&f.titulo, "Elige una mejora", 42.0, ORO), TextShadow::default()));
-            r.spawn(Node { column_gap: px(16), ..default() }).with_children(|r| {
-                for (i, m) in oferta.iter().enumerate() {
-                    let (nombre, que) = m.texto();
-                    r.spawn((
-                        Node { width: px(250), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(6), padding: UiRect::all(px(16)), border_radius: BorderRadius::all(px(5)), ..default() },
-                        BackgroundColor(Color::srgba(0.035, 0.03, 0.06, 0.88)),
-                    ))
-                    .with_children(|c| {
-                        c.spawn((letra(&f.titulo, "", 24.0, ROJO), Plantilla(format!("{{{}}}", i + 1))));
-                        c.spawn(letra(&f.titulo, nombre, 32.0, HUESO));
-                        c.spawn((letra(&f.texto, que, 18.0, HUESO), TextLayout::new_with_justify(Justify::Center)));
-                    });
-                }
+        let mando = !mandos_de(j, p.mitades(), &mandos).is_empty();
+        // Medidas de las cartas: en media ventana, más pequeñas.
+        let (ancho, imagen, titulo, nombre_t, texto_t, aire) = if p.mitades() { (176, 76, 30.0, 23.0, 16.0, 10) } else { (250, 104, 42.0, 30.0, 18.0, 16) };
+        commands
+            .spawn((
+                Node { position_type: PositionType::Absolute, left: percent(if p.mitades() { 50 * j as i32 } else { 0 }), width: percent(100 / p.vistas().len() as i32), top: percent(26), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(12), ..default() },
+                Cartas, crate::navegador::Panel,
+                De(j),
+                DePartida,
+            ))
+            .with_children(|r| {
+                r.spawn((letra(&f.titulo, "Elige una mejora", titulo, ORO), TextShadow::default()));
+                r.spawn(Node { column_gap: px(aire), ..default() }).with_children(|r| {
+                    for (i, m) in oferta.iter().enumerate() {
+                        let (nombre, que) = m.texto();
+                        let boton = if p.mitades() { elegir_con(j, i, mando).into() } else { format!("{{{}}}", i + 1) };
+                        r.spawn((
+                            Node { width: px(ancho), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(6), padding: UiRect::all(px(aire)), border_radius: BorderRadius::all(px(5)), ..default() },
+                            BackgroundColor(Color::srgba(0.035, 0.03, 0.06, 0.88)),
+                        ))
+                        .with_children(|c| {
+                            c.spawn((letra(&f.titulo, "", 24.0, ROJO), Plantilla(boton)));
+                            c.spawn((iconos.imagen(m.icono()), Node { width: px(imagen), height: px(imagen), ..default() }));
+                            c.spawn(letra(&f.titulo, nombre, nombre_t, HUESO));
+                            c.spawn((letra(&f.texto, que, texto_t, HUESO), TextLayout::new_with_justify(Justify::Center)));
+                        });
+                    }
+                });
             });
-        });
+    }
 }
 
 #[derive(Component)]
@@ -934,42 +1101,6 @@ fn leccion(l: Res<Leccion>, p: Res<Partida>, mut q: Query<&mut Plantilla, With<E
 fn color_rango(c: &Compas) -> Color {
     let c = COLOR_RANGO[c.rango()];
     Color::linear_rgb(c[0], c[1], c[2])
-}
-
-#[allow(clippy::type_complexity)]
-fn pista(
-    c: Res<Compas>,
-    ventana: Single<&Window, With<PrimaryWindow>>,
-    escala: Res<UiScale>,
-    mut raiz: Single<(&mut Visibility, &mut Node), (With<Pista>, Without<Marca>, Without<Centro>)>,
-    mut marcas: Query<(&Marca, &mut Node, &mut BackgroundColor)>,
-    mut centro: Single<(&mut Node, &mut BorderColor), (With<Centro>, Without<Marca>)>,
-) {
-    raiz.0.set_if_neq(if c.activo() { Visibility::Inherited } else { Visibility::Hidden });
-    // Sin sitio entre la vida y la canción, la pista sube.
-    raiz.1.bottom = px(if ventana.width() / escala.0 < 1240.0 { 170 } else { 34 });
-    let fase = (c.pos * 2.0).rem_euclid(1.0) as f32;
-    let siguiente = (c.pos * 2.0).floor() as i64 + 1;
-    for (m, mut n, mut color) in &mut marcas {
-        let falta = (m.0 as f32 + 1.0 - fase) * 0.5;
-        let casilla = siguiente + m.0;
-        let (entera, dorada) = (casilla.rem_euclid(2) == 0, c.dorada(casilla));
-        n.left = px(PISTA + m.1 * falta / VISTA as f32 * PISTA - 3.0);
-        // El primer tiempo del compás se ve más alto.
-        let fuerte = entera && (casilla / 2 - c.acento).rem_euclid(4) == 0;
-        n.height = px(if fuerte { 36 } else { 22 });
-        n.top = px(if fuerte { 4 } else { 11 });
-        let alfa = (1.15 - falta / VISTA as f32).clamp(0.0, 1.0);
-        color.0 = match (dorada, entera) {
-            (true, _) => Color::srgb(1.0, 0.74, 0.15).with_alpha(alfa.max(0.35)),
-            (_, true) => HUESO.with_alpha(alfa),
-            _ => HUESO.with_alpha(if c.doble && c.medios() { alfa * 0.35 } else { 0.0 }),
-        };
-    }
-    let d = 26.0 + 14.0 * c.latido();
-    let n = &mut centro.0;
-    (n.width, n.height, n.left, n.top) = (px(d), px(d), px(PISTA - d / 2.0), px(22.0 - d / 2.0));
-    centro.1.set_all(color_rango(&c));
 }
 
 #[allow(clippy::type_complexity)]
@@ -1017,15 +1148,17 @@ fn crear_cancion(mut commands: Commands, f: Res<Fuentes>) {
     ));
 }
 
-fn cancion(c: Res<Compas>, e: Res<Escucha>, mut t: Single<&mut Text, With<Cancion>>) {
+fn cancion(c: Res<Compas>, p: Res<Partida>, e: Res<Escucha>, o: Res<Opciones>, mut t: Single<&mut Text, With<Cancion>>) {
     let s = if !e.toques.is_empty() {
         format!("Toca T al ritmo de la música: {} de {TOQUES}", e.toques.len())
     } else if e.t_ajuste > 0.0 {
         format!("Sincronizado: {:+.0} ms", e.ajuste * 1000.0)
     } else {
         match c.fuente {
-            Fuente::Externa => format!("{}\n{:.0} pulsos por minuto    T: sincronizar", e.cancion, 60.0 / c.periodo),
-            _ if e.oyendo => format!("{}\nBuscando el ritmo...", e.cancion),
+            Fuente::Externa if !p.local => format!("{}\n{:.0} pulsos por minuto    T: sincronizar", e.cancion, 60.0 / c.periodo),
+            _ if e.oyendo && !p.local => format!("{}\nBuscando el ritmo...", e.cancion),
+            // Entre dos, ese rincón es del segundo jugador.
+            _ if !o.ajena || p.local => String::new(),
             _ => "Pon música en Spotify o YouTube Music\ny el combate seguirá su ritmo".into(),
         }
     };
@@ -1040,7 +1173,10 @@ fn cancion(c: Res<Compas>, e: Res<Escucha>, mut t: Single<&mut Text, With<Cancio
 struct Numero {
     mundo: Vec3,
     vida: f32,
+    dura: f32,
     lado: f32,
+    /// De 0 a 1: cuánto salta al aparecer.
+    fuerza: f32,
 }
 
 /// «¡Perfecto!», «Bien»...
@@ -1050,7 +1186,8 @@ struct Veredicto;
 #[derive(Component)]
 struct BarraEnemiga(Entity);
 
-fn numeros_nuevos(mut commands: Commands, f: Res<Fuentes>, mut sucesos: MessageReader<Suceso>, mut n: Local<u32>, previos: Query<Entity, With<Veredicto>>) {
+#[allow(clippy::too_many_arguments)]
+fn numeros_nuevos(compas: Res<Compas>, p: Res<Partida>, capas: Res<Capas>, ojos: Ojos, mut commands: Commands, objetivo: Res<Objetivo>, donde: Query<(&Actor, &Transform)>, f: Res<Fuentes>, mut sucesos: MessageReader<Suceso>, mut n: Local<u32>, previos: Query<Entity, With<Veredicto>>, mut sumas: Query<(Entity, &mut Suma, &mut Text)>) {
     for s in sucesos.read() {
         if let Suceso::Nota { pos, juicio, dorada } = *s {
             // Solo se lee el último: uno sobre otro no se entienden.
@@ -1061,49 +1198,170 @@ fn numeros_nuevos(mut commands: Commands, f: Res<Fuentes>, mut sucesos: MessageR
                 Juicio::Perfecto | Juicio::Bien if dorada => ("¡Doble!", 36.0, ORO),
                 Juicio::Perfecto => ("¡Perfecto!", 30.0, ORO),
                 Juicio::Bien => ("Bien", 24.0, Color::srgb(0.65, 0.85, 1.0)),
-                Juicio::Fuera => ("A destiempo", 20.0, GRIS),
+                Juicio::Fuera => (compas.aviso_fallo(), 23.0, Color::srgb(1.0, 0.58, 0.42)),
             };
+            // Se lee sobre el enemigo, que es donde está la vista.
+            let mundo = objetivo.0.and_then(|e| donde.get(e).ok()).map_or(pos + Vec3::Y * 2.7, |(a, t)| t.translation + Vec3::Y * 2.3 * a.clase.ficha().escala);
             commands.spawn((
                 letra(&f.titulo, texto, tam, color),
                 TextShadow { offset: Vec2::splat(2.0), color: Color::BLACK },
                 Node { position_type: PositionType::Absolute, left: px(-300), ..default() },
-                Numero { mundo: pos + Vec3::Y * 2.7, vida: 0.55, lado: -1.0 },
+                Numero { mundo, vida: 0.55, dura: 0.8, lado: -1.0, fuerza: 0.0 },
                 Veredicto,
+                De(0),
+                ChildOf(capas.0[0]),
                 DePartida,
             ));
         }
-        let Suceso::Impacto { pos, dano, a_heroe, .. } = *s else { continue };
+        // Cada vista lleva los suyos; de lejos, los del otro solo estorban.
+        let vistas: Vec<usize> = p.vistas().filter(|j| !p.mitades() || s.pos().is_some_and(|d| ojos.distancia(*j, d) < 17.0)).collect();
+        // Daño: cuánto, de qué color y a quién.
+        let (pos, dano, color, victima) = match *s {
+            Suceso::Impacto { pos, dano, a_heroe: true, .. } if !p.versus() => (pos, dano, ROJO, None),
+            Suceso::Impacto { pos, dano, elemento, victima, .. } => {
+                let color = match elemento {
+                    Some(e) => claro(e.color()),
+                    None if dano > 45.0 => ORO,
+                    None => HUESO,
+                };
+                (pos, dano, color, Some(victima))
+            }
+            Suceso::Quemadura { pos, dano } => (pos, dano, claro(Elemento::Fuego.color()), None),
+            Suceso::Contra { pos } => {
+                for j in vistas {
+                commands.spawn((
+                    letra(&f.titulo, "¡Contraataque!", 44.0, ORO),
+                    TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK },
+                    Node { position_type: PositionType::Absolute, left: px(-400), ..default() },
+                    Numero { mundo: pos + Vec3::Y * 1.3, vida: 1.0, dura: 1.0, lado: -2.0, fuerza: 1.0 },
+                    De(j),
+                    ChildOf(capas.0[j]),
+                    DePartida,
+                ));
+                }
+                continue;
+            }
+            _ => continue,
+        };
         *n += 1;
-        let grande = dano > 45.0;
-        let color = if a_heroe { ROJO } else if grande { ORO } else { HUESO };
-        commands.spawn((
-            letra(&f.titulo, format!("{dano:.0}"), if grande { 46.0 } else { 30.0 }, color),
-            TextShadow { offset: Vec2::splat(2.0), color: Color::BLACK },
-            Node { position_type: PositionType::Absolute, left: px(-200), ..default() },
-            Numero { mundo: pos + Vec3::Y * 0.5, vida: 0.8, lado: (*n % 5) as f32 - 2.0 },
-            DePartida,
-        ));
+        let quema = matches!(s, Suceso::Quemadura { .. });
+        // Crece con el daño, sin llegar a tapar la pelea.
+        let tam = if quema { 24.0 } else { 34.0 + (dano * 0.38).min(38.0) };
+        let dura = if quema { 0.6 } else { 1.0 };
+        for &j in &vistas {
+            commands.spawn((
+                letra(&f.titulo, format!("{:.0}", dano.max(1.0)), tam, color),
+                TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK },
+                Node { position_type: PositionType::Absolute, left: px(-200), ..default() },
+                Numero { mundo: pos + Vec3::Y * 0.4, vida: dura, dura, lado: (*n * 2 % 5) as f32 - 2.0, fuerza: (dano / 60.0).min(1.0) },
+                De(j),
+                ChildOf(capas.0[j]),
+                DePartida,
+            ));
+        }
+        let Some(victima) = victima else { continue };
+        // Suma de los golpes seguidos al mismo enemigo.
+        let mut seguia = false;
+        for (_, mut x, mut t) in sumas.iter_mut().filter(|(_, x, _)| x.victima == victima && x.vida > 0.25) {
+            seguia = true;
+            (x.total, x.golpes, x.vida) = (x.total + dano, x.golpes + 1, 1.6);
+            if x.golpes > 1 {
+                t.0 = format!("Total {:.0}", x.total);
+            }
+        }
+        if seguia {
+            continue;
+        }
+        // A solas solo cuenta el último enemigo; entre dos, cada uno tiene el suyo.
+        for (e, x, _) in &sumas {
+            if !p.local || x.victima == victima {
+                commands.entity(e).try_despawn();
+            }
+        }
+        for j in vistas {
+            commands.spawn((
+                letra(&f.titulo, "", 30.0, ORO),
+                TextShadow { offset: Vec2::splat(2.0), color: Color::BLACK },
+                Node { position_type: PositionType::Absolute, left: px(-400), ..default() },
+                Suma { victima, total: dano, golpes: 1, vida: 1.6, mundo: pos },
+                De(j),
+                ChildOf(capas.0[j]),
+                DePartida,
+            ));
+        }
+    }
+}
+
+/// Aclara un color para que se lea como texto.
+fn claro(c: [f32; 3]) -> Color {
+    Color::srgb(0.2 + c[0] * 0.8, 0.2 + c[1] * 0.8, 0.2 + c[2] * 0.8)
+}
+
+/// Daño acumulado sobre un enemigo; se queda a su lado mientras le sigan pegando.
+#[derive(Component)]
+struct Suma {
+    victima: Entity,
+    total: f32,
+    golpes: u32,
+    vida: f32,
+    mundo: Vec3,
+}
+
+fn mover_suma(
+    real: Res<Time<Real>>,
+    mut commands: Commands,
+    ojos: Ojos,
+    actores: Query<(&Actor, &Transform)>,
+    mut q: Query<(Entity, &De, &mut Suma, &mut Node, &mut UiTransform, &mut TextColor, &mut TextShadow)>,
+) {
+    for (e, de, mut s, mut nodo, mut ut, mut c, mut sombra) in &mut q {
+        s.vida -= real.delta_secs();
+        if s.vida <= 0.0 {
+            commands.entity(e).try_despawn();
+            continue;
+        }
+        if let Ok((a, t)) = actores.get(s.victima) {
+            s.mundo = t.translation + Vec3::Y * 1.5 * a.clase.ficha().escala;
+        }
+        if let Some(p) = ojos.ver(de.0, s.mundo) {
+            (nodo.left, nodo.top) = (px(p.x + 84.0), px((p.y + 34.0).max(96.0)));
+        }
+        ut.scale = Vec2::splat(1.0 + 0.35 * ((s.vida - 1.45) / 0.15).clamp(0.0, 1.0));
+        let alfa = (s.vida * 3.0).min(1.0);
+        c.0 = c.0.with_alpha(alfa);
+        sombra.color = Color::BLACK.with_alpha(alfa);
     }
 }
 
 fn subir_numeros(
     real: Res<Time<Real>>,
     mut commands: Commands,
-    cam: Single<(&Camera, &GlobalTransform), With<Camara>>,
-    escala: Res<UiScale>,
-    mut q: Query<(Entity, &mut Numero, &mut Node, &mut TextColor, &mut TextShadow)>,
+    ojos: Ojos,
+    mut q: Query<(Entity, &De, &mut Numero, &mut Node, &mut UiTransform, &mut TextColor, &mut TextShadow, Has<Veredicto>)>,
 ) {
-    for (e, mut n, mut nodo, mut c, mut sombra) in &mut q {
+    for (e, de, mut n, mut nodo, mut ut, mut c, mut sombra, veredicto) in &mut q {
         n.vida -= real.delta_secs();
         if n.vida <= 0.0 {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
             continue;
         }
-        let k = 1.0 - n.vida / 0.8;
-        if let Ok(p) = cam.0.world_to_viewport(cam.1, n.mundo).map(|p| p / escala.0) {
-            nodo.left = px(p.x - 14.0 + n.lado * 26.0 * k);
-            nodo.top = px(p.y - 20.0 - 110.0 * k * (1.7 - k));
+        let t = n.dura - n.vida;
+        let k = t / n.dura;
+        if let Some(p) = ojos.ver(de.0, n.mundo) {
+            // Salta y se queda flotando cerca del golpe.
+            let sube = 1.0 - (1.0 - k).powi(3);
+            nodo.left = px(p.x - 20.0 + n.lado * 34.0 * sube);
+            // Deja libre la señal de parada sobre la cabeza del enemigo.
+            if veredicto {
+                let derecha = p.x < ojos.ancho(de.0) * 0.5;
+                nodo.left = px(p.x + if derecha { 58.0 } else { -58.0 });
+                ut.translation.x = percent(if derecha { 0.0 } else { -100.0 });
+            }
+            // Sin tapar la barra del jefe.
+            nodo.top = px((p.y - 24.0 - 74.0 * sube).max(96.0));
         }
+        // Aparece grande y encoge de golpe; más cuanto más duele.
+        ut.scale = Vec2::splat(1.0 + (0.5 + 0.7 * n.fuerza) * (1.0 - t / 0.13).max(0.0));
         let alfa = (n.vida * 4.0).min(1.0);
         c.0 = c.0.with_alpha(alfa);
         sombra.color = Color::BLACK.with_alpha(alfa);
@@ -1114,38 +1372,45 @@ fn subir_numeros(
 fn barras_enemigas(
     mut commands: Commands,
     p: Res<Partida>,
-    cam: Single<(&Camera, &GlobalTransform), With<Camara>>,
-    escala: Res<UiScale>,
-    nuevos: Query<(Entity, &Actor), (Added<Actor>, Without<Jugador>)>,
-    actores: Query<(&Actor, &Transform)>,
-    mut q: Query<(Entity, &BarraEnemiga, &mut Node, &mut Visibility, &Children)>,
+    ojos: Ojos,
+    capas: Res<Capas>,
+    nuevos: Query<(Entity, &Actor, Option<&De>), Added<Actor>>,
+    actores: Query<(&Actor, &Transform, Has<De>)>,
+    mut q: Query<(Entity, &BarraEnemiga, &De, &mut Node, &mut Visibility, &Children)>,
     mut rellenos: Query<&mut Node, Without<BarraEnemiga>>,
 ) {
-    for (e, a) in &nuevos {
-        if a.clase.es_jefe() || p.modo == Modo::Duelo {
+    for (e, a, de) in &nuevos {
+        // La barra del otro jugador solo hace falta en la vista del que no es él.
+        let sobra = if de.is_some() { !p.local } else { a.clase.es_jefe() || p.modo == Modo::Duelo };
+        if sobra {
             continue;
         }
-        commands
-            .spawn((
-                Node { position_type: PositionType::Absolute, width: px(66), height: px(8), padding: UiRect::all(px(2)), ..default() },
-                BackgroundColor(NOCHE),
-                Visibility::Hidden,
-                BarraEnemiga(e),
-                DePartida,
-            ))
-            .with_child((Node { height: percent(100), ..default() }, BackgroundColor(ROJO)));
+        let (ancho, color) = de.map_or((66, ROJO), |d| (92, COLOR_JUGADOR[d.0]));
+        for j in p.vistas().filter(|j| de.is_none_or(|d| d.0 != *j)) {
+            commands
+                .spawn((
+                    Node { position_type: PositionType::Absolute, width: px(ancho), height: px(8), padding: UiRect::all(px(2)), ..default() },
+                    BackgroundColor(NOCHE),
+                    Visibility::Hidden,
+                    BarraEnemiga(e),
+                    De(j),
+                    ChildOf(capas.0[j]),
+                    DePartida,
+                ))
+                .with_child((Node { height: percent(100), ..default() }, BackgroundColor(color)));
+        }
     }
-    for (e, b, mut nodo, mut vis, hijos) in &mut q {
-        let Ok((a, tf)) = actores.get(b.0) else {
+    for (e, b, de, mut nodo, mut vis, hijos) in &mut q {
+        let Ok((a, tf, jugador)) = actores.get(b.0) else {
             commands.entity(e).despawn();
             continue;
         };
         let pos = tf.translation + Vec3::Y * 2.75 * a.clase.ficha().escala;
-        let donde = cam.0.world_to_viewport(cam.1, pos).ok().map(|p| p / escala.0);
-        let ver = a.vivo() && a.vida < a.vida_max && donde.is_some();
+        let donde = ojos.ver(de.0, pos);
+        let ver = a.vivo() && (a.vida < a.vida_max || jugador) && donde.is_some();
         vis.set_if_neq(if ver { Visibility::Visible } else { Visibility::Hidden });
         if let (true, Some(d)) = (ver, donde) {
-            nodo.left = px(d.x - 33.0);
+            nodo.left = px(d.x - if jugador { 46.0 } else { 33.0 });
             nodo.top = px(d.y);
             for h in hijos {
                 if let Ok(mut r) = rellenos.get_mut(*h) {
@@ -1158,20 +1423,16 @@ fn barras_enemigas(
 
 fn mira(
     fijado: Res<Fijado>,
-    cam: Single<(&Camera, &GlobalTransform), With<Camara>>,
-    escala: Res<UiScale>,
+    ojos: Ojos,
     actores: Query<(&Actor, &Transform)>,
-    mut m: Single<(&mut Node, &mut Visibility), With<Mira>>,
+    mut miras: Query<(&De, &mut Node, &mut Visibility), With<Mira>>,
 ) {
-    let donde = fijado
-        .0
-        .and_then(|e| actores.get(e).ok())
-        .and_then(|(a, tf)| cam.0.world_to_viewport(cam.1, tf.translation + Vec3::Y * 1.2 * a.clase.ficha().escala).ok())
-        .map(|p| p / escala.0);
-    m.1.set_if_neq(if donde.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    if let Some(p) = donde {
-        m.0.left = px(p.x - 8.0);
-        m.0.top = px(p.y - 8.0);
+    for (de, mut nodo, mut vis) in &mut miras {
+        let donde = fijado.0[de.0].and_then(|e| actores.get(e).ok()).and_then(|(a, tf)| ojos.ver(de.0, tf.translation + Vec3::Y * 1.2 * a.clase.ficha().escala));
+        vis.set_if_neq(if donde.is_some() { Visibility::Visible } else { Visibility::Hidden });
+        if let Some(p) = donde {
+            (nodo.left, nodo.top) = (px(p.x - 8.0), px(p.y - 8.0));
+        }
     }
 }
 

@@ -11,18 +11,20 @@ use std::collections::VecDeque;
 use crate::actor::*;
 use crate::animacion::{Animado, Piel};
 use crate::azar::Azar;
-use crate::camara::Camara;
+use crate::camara::{Camara, mas_cercana};
 use crate::compas::{Compas, Juicio, RADIO_ESTALLIDO, RANGOS, Remate};
-use crate::datos::Efecto;
-use crate::partida::{DePartida, Pantalla, Simulacion};
+use crate::datos::{Arma, Efecto, Elemento};
+use crate::partida::{DePartida, Pantalla, Partida, Simulacion};
 use crate::registro::Opciones;
 
 #[derive(Resource)]
-struct Taller {
+pub(crate) struct Taller {
     chispa: Handle<Mesh>,
     esfera: Handle<Mesh>,
     aro: Handle<Mesh>,
     disco: Handle<Mesh>,
+    luna: Handle<Mesh>,
+    pua: Handle<Mesh>,
     mats: HashMap<(u32, bool), Handle<StandardMaterial>>,
 }
 
@@ -80,9 +82,10 @@ struct Fogonazo {
 struct Estela {
     dueno: Entity,
     mano: Entity,
-    filo: f32,
-    color: LinearRgba,
+    /// Mano derecha, izquierda o pie: según el arma, dejan rastro o no.
+    cual: usize,
     puntos: VecDeque<(Vec3, Vec3, f32)>,
+    previo: Option<Vec3>,
 }
 
 /// Efecto pegado al suelo bajo un actor.
@@ -112,7 +115,7 @@ impl Plugin for EfectosPlugin {
                     .after(Simulacion)
                     .run_if(in_state(Pantalla::Juego)),
             )
-            .add_systems(Update, (mover_particulas, mover_ondas, seguir_actor, apagar_luces, caer, marcar_ritmo).after(Simulacion))
+            .add_systems(Update, (mover_particulas, mover_ondas, mover_trazos, mover_puas, seguir_actor, apagar_luces, caer, marcar_ritmo).after(Simulacion))
             .add_systems(PostUpdate, dibujar_estelas.after(TransformSystems::Propagate));
     }
 }
@@ -123,8 +126,33 @@ fn preparar(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         esfera: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()),
         aro: meshes.add(anillo(&[(0.70, 0.0), (0.93, 0.55), (0.965, 1.0), (1.0, 0.0)])),
         disco: meshes.add(anillo(&[(0.0, 0.25), (0.6, 0.4), (1.0, 0.9)])),
+        luna: meshes.add(media_luna()),
+        pua: meshes.add(Cone::new(0.5, 1.0).mesh().resolution(5).build().translated_by(Vec3::Y * 0.5)),
         mats: HashMap::default(),
     });
+}
+
+/// Media luna tumbada de radio 1, con la panza hacia +Z y brillante en el filo.
+fn media_luna() -> Mesh {
+    const N: u32 = 28;
+    let (mut pos, mut col, mut ind) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..=N {
+        let k = i as f32 / N as f32 * 2.0 - 1.0;
+        let (sen, cos) = (k * 1.35).sin_cos();
+        let dentro = 1.0 - 0.42 * (1.0 - k * k);
+        for (r, alfa) in [(1.0, 1.0), (dentro, 0.0)] {
+            pos.push([sen * r, 0.0, cos * r]);
+            col.push([1.0, 1.0, 1.0, alfa]);
+        }
+        if i < N {
+            let a = i * 2;
+            ind.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
+        .with_inserted_indices(bevy::mesh::Indices::U32(ind))
 }
 
 /// Malla plana de radio 1 con opacidad distinta en cada radio: da bordes suaves.
@@ -152,17 +180,17 @@ fn anillo(perfil: &[(f32, f32)]) -> Mesh {
 }
 
 /// Acceso cómodo para crear efectos desde varios sistemas.
-struct Pincel<'a, 'w, 's> {
-    commands: &'a mut Commands<'w, 's>,
-    taller: &'a mut Taller,
-    mats: &'a mut Assets<StandardMaterial>,
-    azar: &'a mut Azar,
+pub(crate) struct Pincel<'a, 'w, 's> {
+    pub commands: &'a mut Commands<'w, 's>,
+    pub taller: &'a mut Taller,
+    pub mats: &'a mut Assets<StandardMaterial>,
+    pub azar: &'a mut Azar,
     /// Luces y fogonazos permitidos por las opciones.
-    destellos: bool,
+    pub destellos: bool,
 }
 
 impl Pincel<'_, '_, '_> {
-    fn chispas(&mut self, pos: Vec3, dir: Vec3, n: usize, fuerza: f32, tam: f32, color: [f32; 3]) {
+    pub fn chispas(&mut self, pos: Vec3, dir: Vec3, n: usize, fuerza: f32, tam: f32, color: [f32; 3]) {
         let mat = self.taller.material(self.mats, color, 7.0, false);
         for _ in 0..n {
             let az = &mut *self.azar;
@@ -180,7 +208,7 @@ impl Pincel<'_, '_, '_> {
         }
     }
 
-    fn polvo(&mut self, pos: Vec3, n: usize, radio: f32, color: [f32; 3]) {
+    pub fn polvo(&mut self, pos: Vec3, n: usize, radio: f32, color: [f32; 3]) {
         let mat = self.taller.material(self.mats, color, 0.16, true);
         for i in 0..n {
             let az = &mut *self.azar;
@@ -200,7 +228,7 @@ impl Pincel<'_, '_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn onda(&mut self, pos: Vec3, de: f32, a: f32, dura: f32, color: [f32; 3], alfa: f32, disco: bool, giro: Quat) -> Entity {
+    pub fn onda(&mut self, pos: Vec3, de: f32, a: f32, dura: f32, color: [f32; 3], alfa: f32, disco: bool, giro: Quat) -> Entity {
         let color = LinearRgba::rgb(color[0], color[1], color[2]);
         self.commands.spawn((
             Mesh3d(if disco { self.taller.disco.clone() } else { self.taller.aro.clone() }),
@@ -211,7 +239,65 @@ impl Pincel<'_, '_, '_> {
         )).id()
     }
 
-    fn luz(&mut self, pos: Vec3, color: [f32; 3], fuerza: f32, dura: f32) {
+    /// Relámpago: tramos quebrados entre dos puntos.
+    fn rayo(&mut self, desde: Vec3, hasta: Vec3) {
+        let mat = self.taller.material(self.mats, [0.75, 0.85, 1.0], 9.0, false);
+        let halo = self.taller.material(self.mats, [0.45, 0.6, 1.0], 1.6, true);
+        let n = 3 + (desde.distance(hasta) * 1.6) as usize;
+        for grosor in [0.05, 0.028] {
+            let mut previo = desde;
+            for i in 1..=n {
+                let k = i as f32 / n as f32;
+                let az = &mut *self.azar;
+                let tiembla = if i == n { Vec3::ZERO } else { Vec3::new(az.rango(-1.0, 1.0), az.rango(-1.0, 1.0), az.rango(-1.0, 1.0)) * 0.32 };
+                let punto = desde.lerp(hasta, k) + tiembla;
+                let d = punto - previo;
+                if d.length() > 0.01 {
+                    let tf = Transform::from_translation(previo + d * 0.5).looking_to(d, Vec3::Y);
+                    for (m, g) in [(&mat, grosor), (&halo, grosor * 3.5)] {
+                        self.commands.spawn((Mesh3d(self.taller.chispa.clone()), MeshMaterial3d(m.clone()), tf.with_scale(Vec3::new(g, g, d.length())), NotShadowCaster, Trazo { vida: 0.2, grosor: g }));
+                    }
+                }
+                previo = punto;
+            }
+        }
+    }
+
+    /// Rayas que salen del golpe, como en un tebeo. `giro` es el de la cámara.
+    fn estallido(&mut self, pos: Vec3, n: usize, largo: f32, color: [f32; 3], giro: Quat) {
+        let mat = self.taller.material(self.mats, color, 8.0, false);
+        let base = self.azar.rango(0.0, 1.0);
+        for i in 0..n {
+            let ang = (i as f32 + base) / n as f32 * std::f32::consts::TAU;
+            let dir = giro * Vec3::new(ang.cos(), ang.sin(), 0.0);
+            let l = largo * self.azar.rango(0.55, 1.0);
+            let tf = Transform::from_translation(pos + dir * (0.3 + l * 0.5)).looking_to(dir, giro * Vec3::Z);
+            self.commands.spawn((Mesh3d(self.taller.chispa.clone()), MeshMaterial3d(mat.clone()), tf.with_scale(Vec3::new(0.06, 0.06, l)), NotShadowCaster, Trazo { vida: 0.16, grosor: 0.07 }));
+        }
+    }
+
+    /// Púas que brotan del suelo: cristales de hielo o lenguas de fuego.
+    fn puas(&mut self, centro: Vec3, radio: f32, n: usize, alto: f32, dura: f32, color: [f32; 3]) {
+        let mat = self.taller.material(self.mats, color, 1.6, false);
+        for i in 0..n {
+            let az = &mut *self.azar;
+            let ang = i as f32 * 2.4;
+            let r = radio * ((i as f32 + 0.5) / n as f32).sqrt();
+            let dir = Vec3::new(ang.sin(), 0.0, ang.cos());
+            // Se abren hacia fuera como una flor.
+            let giro = Quat::from_axis_angle(Vec3::Y.cross(dir), 0.5 * r / radio) * Quat::from_rotation_y(ang);
+            let alto = alto * az.rango(0.6, 1.15);
+            self.commands.spawn((
+                Mesh3d(self.taller.pua.clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_translation(centro.with_y(0.0) + dir * r).with_rotation(giro).with_scale(Vec3::ZERO),
+                NotShadowCaster,
+                Pua { t: -0.1 * r / radio, dura, alto },
+            ));
+        }
+    }
+
+    pub fn luz(&mut self, pos: Vec3, color: [f32; 3], fuerza: f32, dura: f32) {
         if !self.destellos {
             return;
         }
@@ -223,7 +309,82 @@ impl Pincel<'_, '_, '_> {
     }
 }
 
-fn plano() -> Quat {
+impl Pincel<'_, '_, '_> {
+    /// Lo propio de cada golpe del jugador: puño o filo, y su elemento.
+    #[allow(clippy::too_many_arguments)]
+    fn golpe(&mut self, pos: Vec3, dir: Vec3, k: f32, color: [f32; 3], elemento: Option<Elemento>, filo: bool, mira: Quat) {
+        if filo {
+            // Un corte cruza al enemigo.
+            let giro = mira * Quat::from_rotation_z(self.azar.rango(0.3, 1.2) * if self.azar.prob(0.5) { 1.0 } else { -1.0 });
+            let claro = color.map(|c| 0.5 + c * 0.5);
+            let mat = self.taller.material(self.mats, claro, 9.0, false);
+            let tf = Transform::from_translation(pos).with_rotation(giro * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+            self.commands.spawn((Mesh3d(self.taller.chispa.clone()), MeshMaterial3d(mat), tf.with_scale(Vec3::new(0.05, 0.05, 1.7 + k)), NotShadowCaster, Trazo { vida: 0.17, grosor: 0.075 }));
+        } else {
+            self.estallido(pos, 7 + (k * 3.0) as usize, 0.55 + 0.45 * k, color.map(|c| 0.35 + c * 0.65), mira);
+        }
+        match elemento {
+            Some(Elemento::Fuego) => self.chispas(pos, Vec3::Y * 2.2, 14, 4.5, 0.13, [1.0, 0.45, 0.06]),
+            Some(Elemento::Hielo) => {
+                // Esquirlas que saltan y un velo de escarcha.
+                self.chispas(pos, dir, 12, 8.0, 0.12, [0.75, 0.93, 1.0]);
+                self.onda(pos, 0.7, 1.1, 0.4, Elemento::Hielo.color(), 0.4, true, mira);
+            }
+            Some(Elemento::Rayo) => {
+                for _ in 0..3 {
+                    let az = &mut *self.azar;
+                    let lejos = Vec3::new(az.rango(-1.0, 1.0), az.rango(-0.6, 1.0), az.rango(-1.0, 1.0)).normalize_or(Vec3::Y);
+                    self.rayo(pos, pos + lejos * 1.3);
+                }
+            }
+            Some(Elemento::Luna) => {
+                self.onda(pos, 1.2, 0.2, 0.22, Elemento::Luna.color(), 0.8, false, mira);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Tramo de relámpago que adelgaza hasta apagarse.
+#[derive(Component)]
+struct Trazo {
+    vida: f32,
+    grosor: f32,
+}
+
+/// Sale de golpe, aguanta y se encoge.
+#[derive(Component)]
+struct Pua {
+    t: f32,
+    dura: f32,
+    alto: f32,
+}
+
+fn mover_puas(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut Pua, &mut Transform)>) {
+    for (e, mut p, mut tf) in &mut q {
+        p.t += time.delta_secs();
+        if p.t > p.dura {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let k = (p.t / 0.09).clamp(0.0, 1.0) * ((p.dura - p.t) / (p.dura * 0.45)).min(1.0);
+        tf.scale = Vec3::new(p.alto * 0.42 * k.sqrt(), p.alto * k, p.alto * 0.42 * k.sqrt());
+    }
+}
+
+fn mover_trazos(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut Trazo, &mut Transform)>) {
+    for (e, mut t, mut tf) in &mut q {
+        t.vida -= time.delta_secs();
+        if t.vida <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let g = t.grosor * t.vida / 0.2;
+        (tf.scale.x, tf.scale.y) = (g, g);
+    }
+}
+
+pub(crate) fn plano() -> Quat {
     Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
 }
 
@@ -234,27 +395,51 @@ const ACERO: [f32; 3] = [0.65, 0.8, 1.0];
 pub const COLOR_RANGO: [[f32; 3]; 6] =
     [[0.65, 0.8, 1.0], [0.35, 0.9, 1.0], [0.35, 1.0, 0.5], [1.0, 0.8, 0.25], [1.0, 0.4, 0.15], [1.0, 0.2, 0.75]];
 
+/// Sacude la cámara de quien está cerca; con un solo jugador, siempre la suya.
+struct Temblores<'a, 'w, 's> {
+    camaras: &'a mut Query<'w, 's, (&'static mut Camara, &'static Transform)>,
+    donde: Option<Vec3>,
+}
+
+impl Temblores<'_, '_, '_> {
+    fn temblar(&mut self, n: f32) {
+        for (mut c, _) in self.camaras.iter_mut() {
+            if self.donde.is_none_or(|p| c.foco.distance(p) < 7.0) {
+                c.temblar(n);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reaccionar(
     opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut azar: ResMut<Azar>,
+    mut azar: Local<Azar>,
     mut sucesos: MessageReader<Suceso>,
     mut ritmo: ResMut<Ritmo>,
     compas: Res<Compas>,
-    mut camara: Single<(&mut Camara, &Transform)>,
+    partida: Res<Partida>,
+    mut camaras: Query<(&'static mut Camara, &'static Transform)>,
     mut pieles: Query<&mut Piel>,
 ) {
-    let mira = camara.1.rotation;
-    let cam = &mut camara.0;
-    cam.sacudida = opciones.temblor as f32 * 0.5;
+    for (mut c, _) in &mut camaras {
+        c.sacudida = opciones.temblor as f32 * 0.5;
+    }
     let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
     for s in sucesos.read() {
+        // Con dos vistas, los brillos planos encaran a quien los tiene más cerca.
+        let donde = s.pos();
+        let mira = mas_cercana(camaras.iter().filter(|c| partida.vistas().contains(&c.0.de)), donde.unwrap_or_default()).map_or(Quat::IDENTITY, |t| t.rotation);
+        let mut cam = Temblores { camaras: &mut camaras, donde: donde.filter(|_| partida.local) };
         match *s {
-            Suceso::Impacto { pos, dir, dano, color, victima, a_heroe } => {
+            Suceso::Impacto { pos, dir, dano, color, victima, a_heroe, elemento, filo, .. } => {
                 let k = (dano / 40.0).clamp(0.25, 2.5);
+                if !a_heroe {
+                    p.golpe(pos, dir, k, color, elemento, filo, mira);
+                }
                 p.chispas(pos, dir, (8.0 + k * 12.0) as usize, 6.0 + k * 3.0, 0.07 + k * 0.02, color);
                 p.onda(pos, 0.15, 0.7 + k * 0.7, 0.2, color, 0.9, false, mira);
                 if p.destellos {
@@ -275,10 +460,17 @@ fn reaccionar(
                 ritmo.pausa = ritmo.pausa.max(0.04);
             }
             Suceso::Parada { pos, .. } => {
-                p.chispas(pos, Vec3::Y, 40, 10.0, 0.09, ORO);
-                p.onda(pos, 0.2, 2.8, 0.35, ORO, 1.0, false, mira);
-                p.luz(pos, ORO, 900_000.0, 0.3);
-                cam.temblar(0.25);
+                p.chispas(pos, Vec3::Y, 60, 12.0, 0.1, ORO);
+                p.estallido(pos, 12, 2.4, [1.0, 0.95, 0.75], mira);
+                for (a, dura) in [(1.4, 0.18), (2.8, 0.32), (4.4, 0.5)] {
+                    p.onda(pos, 0.2, a, dura, ORO, 1.0, false, mira);
+                }
+                if p.destellos {
+                    p.onda(pos, 1.3, 0.1, 0.16, [1.0, 1.0, 1.0], 1.0, true, mira);
+                }
+                p.onda(pos.with_y(0.13), 0.4, 3.6, 0.45, ORO, 0.9, false, plano());
+                p.luz(pos, ORO, 1_600_000.0, 0.35);
+                cam.temblar(0.35);
                 ritmo.pausa = 0.12;
                 ritmo.lento = 0.45;
             }
@@ -293,6 +485,16 @@ fn reaccionar(
                 ritmo.lento = 0.7;
             }
             Suceso::Esquiva { pos } => p.polvo(pos, 9, 1.0, POLVO),
+            Suceso::Salto { pos, doble: false } => p.polvo(pos, 7, 0.8, POLVO),
+            Suceso::Salto { pos, .. } => {
+                p.onda(pos, 0.3, 1.5, 0.3, ACERO, 0.8, false, plano());
+                p.chispas(pos, Vec3::NEG_Y, 14, 5.0, 0.06, ACERO);
+            }
+            Suceso::Desliza { pos, inicio } => {
+                p.polvo(pos, if inicio { 10 } else { 2 }, 0.8, POLVO);
+                p.chispas(pos + Vec3::Y * 0.08, Vec3::Y, if inicio { 10 } else { 3 }, 4.0, 0.04, ORO);
+            }
+            Suceso::Aterriza { pos } => p.polvo(pos, 9, 1.0, POLVO),
             Suceso::Onda { pos, radio, color } => {
                 let suelo = pos + Vec3::Y * 0.12;
                 p.onda(suelo, 0.4, radio, 0.38, color, 1.0, false, plano());
@@ -328,12 +530,8 @@ fn reaccionar(
                 p.onda(pos + Vec3::Y * 0.09, 0.2, radio, dura, rojo, -0.35, true, plano());
                 p.onda(pos + Vec3::Y * 0.1, radio, radio, dura, rojo, -0.8, false, plano());
             }
-            Suceso::Aviso { quien, pos, dura, .. } if compas.activo() => {
-                // Aro que se cierra sobre el enemigo: al cerrarse, golpea.
-                let e = p.onda(pos + Vec3::Y * 0.12, 2.6, 0.7, dura, [1.0, 0.16, 0.08], -0.95, false, plano());
-                p.commands.entity(e).insert(Sigue(quien));
-                p.onda(pos + Vec3::Y * 2.5, 0.35, 0.02, 0.3, [1.0, 0.3, 0.15], 0.9, true, mira);
-            }
+            // El resto lo señala `marcas` sobre el enemigo.
+            Suceso::Aviso { .. } if compas.activo() => {}
             Suceso::Aviso { pos, .. } => {
                 // Un destello breve anuncia el golpe: es el momento de parar.
                 p.onda(pos + Vec3::Y * 2.5, 0.35, 0.02, 0.3, [1.0, 0.3, 0.15], 0.9, true, mira);
@@ -419,6 +617,105 @@ fn reaccionar(
                 p.luz(pos + Vec3::Y * 2.0, c, 1_800_000.0, 0.5);
                 cam.temblar(0.3);
             }
+            Suceso::Pisoton { pos } => {
+                p.onda(pos, 0.3, 2.0, 0.28, ORO, 0.9, false, plano());
+                p.chispas(pos, Vec3::NEG_Y, 18, 6.0, 0.07, ORO);
+                cam.temblar(0.14);
+            }
+            Suceso::Corte { pos, radio } => {
+                let c = [0.25, 1.0, 0.6];
+                for inclina in [0.0, 0.5, -0.5] {
+                    p.onda(pos, 0.5, radio, 0.3, c, 0.8, false, plano() * Quat::from_rotation_y(inclina));
+                }
+                p.chispas(pos, Vec3::Y, 16, 8.0, 0.07, c);
+            }
+            Suceso::Rayo { desde, hasta } => {
+                p.rayo(desde, hasta);
+                p.chispas(hasta, Vec3::Y, 14, 7.0, 0.06, [0.7, 0.85, 1.0]);
+                p.luz(hasta, [0.6, 0.75, 1.0], 700_000.0, 0.18);
+            }
+            Suceso::Quemadura { pos, .. } => p.chispas(pos, Vec3::Y * 1.5, 7, 3.5, 0.09, [1.0, 0.3, 0.05]),
+            Suceso::Escudo { pos } => {
+                let c = [0.4, 0.55, 1.0];
+                p.onda(pos, 1.5, 2.4, 0.35, c, 0.9, true, mira);
+                p.chispas(pos, Vec3::Y, 34, 9.0, 0.09, c);
+                p.luz(pos, c, 700_000.0, 0.3);
+                cam.temblar(0.15);
+            }
+            Suceso::Fenix { pos } => {
+                let c = [1.0, 0.35, 0.06];
+                for (a, dura) in [(6.0, 0.6), (4.0, 0.9), (2.0, 1.2)] {
+                    p.onda(pos + Vec3::Y * 0.13, 0.3, a, dura, c, 1.0, false, plano());
+                }
+                p.chispas(pos + Vec3::Y, Vec3::Y * 2.5, 70, 10.0, 0.13, c);
+                p.luz(pos + Vec3::Y * 2.0, c, 2_500_000.0, 0.9);
+                cam.temblar(0.5);
+                ritmo.lento = 1.2;
+            }
+            Suceso::Cofre { pos } => {
+                p.onda(pos + Vec3::Y * 0.12, 3.0, 0.4, 0.6, ORO, 0.8, false, plano());
+                p.chispas(pos + Vec3::Y * 0.5, Vec3::Y * 2.0, 24, 6.0, 0.08, ORO);
+            }
+            Suceso::CofreAbre { pos } => {
+                p.onda(pos + Vec3::Y * 0.12, 0.4, 3.4, 0.6, ORO, 1.0, false, plano());
+                p.chispas(pos + Vec3::Y, Vec3::Y * 3.0, 50, 8.0, 0.1, ORO);
+                p.luz(pos + Vec3::Y * 1.5, ORO, 1_400_000.0, 0.7);
+            }
+            Suceso::Recoge { pos, que, .. } => {
+                let c = que.color();
+                p.onda(pos + Vec3::Y * 0.12, 0.3, 2.6, 0.5, c, 1.0, false, plano());
+                p.onda(pos + Vec3::Y, 1.8, 0.2, 0.3, c, 0.7, true, mira);
+                p.chispas(pos + Vec3::Y * 0.6, Vec3::Y * 2.5, 34, 5.0, 0.08, c);
+                p.luz(pos + Vec3::Y, c, 700_000.0, 0.4);
+            }
+            Suceso::Final { pos, elemento, radio } => {
+                let suelo = pos.with_y(pos.y + 0.13);
+                match elemento {
+                    Some(Elemento::Fuego) => {
+                        let c = Elemento::Fuego.color();
+                        p.puas(pos, radio * 0.85, 22, 1.7, 0.42, [1.0, 0.24, 0.03]);
+                        p.puas(pos, radio * 0.55, 10, 1.3, 0.36, [1.0, 0.7, 0.15]);
+                        p.onda(suelo, 0.4, radio * 1.15, 0.4, c, 1.0, false, plano());
+                        p.chispas(pos + Vec3::Y * 0.4, Vec3::Y * 2.0, 40, 9.0, 0.12, c);
+                        p.luz(pos + Vec3::Y, c, 1_600_000.0, 0.45);
+                        cam.temblar(0.3);
+                    }
+                    Some(Elemento::Hielo) => {
+                        let c = Elemento::Hielo.color();
+                        p.puas(pos, radio * 0.95, 26, 1.3, 1.1, [0.3, 0.72, 1.0]);
+                        p.onda(suelo, 0.4, radio * 1.15, 0.5, c, 1.0, false, plano());
+                        p.onda(suelo, radio, radio * 0.95, 1.2, c, 0.35, true, plano());
+                        p.chispas(pos + Vec3::Y * 0.5, Vec3::Y, 30, 6.0, 0.09, [0.8, 0.95, 1.0]);
+                        p.luz(pos + Vec3::Y, c, 1_000_000.0, 0.6);
+                        cam.temblar(0.2);
+                    }
+                    Some(Elemento::Rayo) => {
+                        // Baja del techo.
+                        p.rayo(pos + Vec3::new(0.6, 9.0, 0.3), pos);
+                        p.onda(suelo, 0.3, radio, 0.3, Elemento::Rayo.color(), 1.0, false, plano());
+                        p.luz(pos + Vec3::Y, [0.7, 0.8, 1.0], 1_800_000.0, 0.22);
+                        cam.temblar(0.25);
+                    }
+                    Some(Elemento::Luna) => p.chispas(pos + Vec3::Y, Vec3::ZERO, 24, 7.0, 0.08, Elemento::Luna.color()),
+                    None => {
+                        p.onda(pos + Vec3::Y * 1.05, 0.3, 2.2, 0.28, ORO, 0.9, false, mira);
+                        p.polvo(pos, 12, 1.4, POLVO);
+                        cam.temblar(0.14);
+                    }
+                }
+            }
+            Suceso::Contra { pos } => {
+                p.estallido(pos, 16, 3.2, ORO, mira);
+                p.onda(pos, 0.2, 3.6, 0.35, ORO, 1.0, false, mira);
+                p.chispas(pos, Vec3::Y, 50, 13.0, 0.12, ORO);
+                p.luz(pos, ORO, 1_800_000.0, 0.3);
+                cam.temblar(0.45);
+            }
+            Suceso::Rompe { pos, arma } => {
+                p.chispas(pos, Vec3::Y, 40, 9.0, 0.12, arma.elemento().color());
+                p.chispas(pos, Vec3::Y, 16, 6.0, 0.09, ACERO);
+                p.onda(pos, 0.2, 1.8, 0.3, ACERO, 0.8, false, mira);
+            }
             Suceso::Silbido { .. } => {}
         }
     }
@@ -439,16 +736,14 @@ fn seguir_actor(mut q: Query<(&Sigue, &mut Transform)>, actores: Query<&Transfor
     }
 }
 
-/// Un aro se cierra sobre el héroe en cada tiempo (al cerrarse, toca pegar) y una
-/// onda recorre el suelo en cada compás.
+/// Una onda recorre el suelo en cada compás.
 fn latir(
     opciones: Res<Opciones>,
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut azar: ResMut<Azar>,
+    mut azar: Local<Azar>,
     compas: Res<Compas>,
-    heroe: Query<(Entity, &Actor), With<crate::partida::Jugador>>,
     mut ultimo: Local<i64>,
 ) {
     let tiempo = compas.pos.floor() as i64;
@@ -459,18 +754,6 @@ fn latir(
     let mut p = Pincel { commands: &mut commands, taller: &mut taller, mats: &mut mats, azar: &mut azar, destellos: opciones.destellos };
     let c = COLOR_RANGO[compas.rango()];
     let fuerza = 0.25 + 0.5 * compas.rango() as f32 / RANGOS.len() as f32;
-    if let Ok((e, a)) = heroe.single()
-        && a.vivo()
-    {
-        // Dorado si el próximo tiempo vale doble; el contratiempo dorado lleva su propio aro.
-        let c = if compas.dorada((tiempo + 1) * 2) { ORO } else { c };
-        let aro = p.onda(Vec3::Y * 0.1, 2.5, 0.8, compas.periodo, c, -(0.45 + fuerza * 0.5), false, plano());
-        p.commands.entity(aro).insert(Sigue(e));
-        if compas.dorada(tiempo * 2 + 1) {
-            let aro = p.onda(Vec3::Y * 0.11, 1.9, 0.8, compas.periodo * 0.5, ORO, -1.0, false, plano());
-            p.commands.entity(aro).insert(Sigue(e));
-        }
-    }
     if (tiempo - compas.acento).rem_euclid(4) == 0 {
         p.onda(Vec3::Y * 0.1, 1.0, 15.0, compas.periodo * 2.5, c, fuerza * compas.energia.max(0.3) * 0.6, false, plano());
     }
@@ -545,6 +828,24 @@ fn vestir_proyectiles(
     nuevos: Query<(Entity, &Proyectil), Added<Proyectil>>,
 ) {
     for (e, p) in &nuevos {
+        if p.forma != Forma::Bola {
+            // El arma lanzada la viste `botin`.
+            let mat = taller.material(&mut mats, p.color, 3.2, true);
+            commands.entity(e).insert(DePartida).with_children(|h| match p.forma {
+                Forma::Filo => {
+                    for (alto, k) in [(0.0, 1.0), (0.12, 0.86), (-0.12, 0.86)] {
+                        h.spawn((Mesh3d(taller.luna.clone()), MeshMaterial3d(mat.clone()), NotShadowCaster, Transform::from_xyz(0.0, alto, -0.6).with_scale(Vec3::splat(p.radio * 1.35 * k))));
+                    }
+                }
+                Forma::Aire => {
+                    for (z, k) in [(0.0, 1.0), (-0.35, 0.7), (-0.65, 0.45)] {
+                        h.spawn((Mesh3d(taller.aro.clone()), MeshMaterial3d(mat.clone()), NotShadowCaster, Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::splat(p.radio * k))));
+                    }
+                }
+                _ => {}
+            });
+            continue;
+        }
         let nucleo = taller.material(&mut mats, [0.6 + p.color[0], 0.6 + p.color[1], 0.6 + p.color[2]], 5.0, false);
         let halo = taller.material(&mut mats, p.color, 2.0, true);
         commands.entity(e).insert(DePartida).with_children(|h| {
@@ -562,7 +863,7 @@ fn rastro(
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut azar: ResMut<Azar>,
+    mut azar: Local<Azar>,
     proyectiles: Query<(&Proyectil, &Transform)>,
     meteoros: Query<(&GlobalTransform, &ChildOf), With<Cayendo>>,
     datos: Query<&Meteoro>,
@@ -590,7 +891,7 @@ fn vestir_meteoros(
     mut commands: Commands,
     mut taller: ResMut<Taller>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut azar: ResMut<Azar>,
+    mut azar: Local<Azar>,
     nuevos: Query<(Entity, &Meteoro, &Transform), Added<Meteoro>>,
 ) {
     for (e, m, tf) in &nuevos {
@@ -643,6 +944,19 @@ fn marcar_ritmo(real: Res<Time<Real>>, mut virt: ResMut<Time<Virtual>>, mut r: R
     }
 }
 
+/// Tramo que deja estela y rapidez mínima: los puños que no pegan no dejan rastro.
+fn corte(a: &Actor, cual: usize) -> Option<(f32, f32, f32)> {
+    use crate::datos::Clase;
+    let filo = a.estilo().filo;
+    if a.a_puno() {
+        // Con un elemento, el rastro es más ancho.
+        let filo = if a.elemento().is_some() || a.contra > 0.0 { filo * 1.5 } else { filo };
+        return Some((-filo, filo, 4.5));
+    }
+    let gemelas = a.arma.map_or(matches!(a.clase, Clase::Picaro | Clase::Acechador), |x| x.0 == Arma::Dagas);
+    (filo > 0.0 && (cual == 0 || cual == 1 && gemelas)).then_some((0.3, filo, 0.0))
+}
+
 fn crear_estelas(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -650,13 +964,10 @@ fn crear_estelas(
     nuevos: Query<(Entity, &Actor, &Animado), Added<Animado>>,
 ) {
     for (dueno, a, an) in &nuevos {
-        let f = a.clase.ficha();
-        if f.filo <= 0.0 {
-            continue;
-        }
-        let gemelas = matches!(a.clase, crate::datos::Clase::Picaro | crate::datos::Clase::Acechador);
-        let manos = [an.mano, an.mano_izq.filter(|_| gemelas)];
-        for mano in manos.into_iter().flatten() {
+        // Un héroe puede cambiar de arma: se preparan todas y se elige al dibujar.
+        let manos = [an.mano, an.mano_izq, an.pie];
+        for (cual, mano) in manos.into_iter().enumerate() {
+            let Some(mano) = mano.filter(|_| a.bando == Bando::Heroe || corte(a, cual).is_some()) else { continue };
             let vacia = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3])
                 .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3]);
@@ -678,9 +989,9 @@ fn crear_estelas(
                 Estela {
                     dueno,
                     mano,
-                    filo: f.filo,
-                    color: LinearRgba::rgb(f.color[0], f.color[1], f.color[2]),
+                    cual,
                     puntos: VecDeque::new(),
+                    previo: None,
                 },
             ));
         }
@@ -702,6 +1013,9 @@ fn dibujar_estelas(
             commands.entity(e).despawn();
             continue;
         };
+        let tramo = corte(a, s.cual);
+        let color = if a.contra > 0.0 { ORO } else { a.color() };
+        let color = LinearRgba::rgb(color[0], color[1], color[2]);
         for p in &mut s.puntos {
             p.2 -= dt;
         }
@@ -712,10 +1026,22 @@ fn dibujar_estelas(
             if matches!(atq.efecto, Efecto::Tajo | Efecto::Sombra | Efecto::Onda) && a.t > atq.desde - 0.14 && a.t < atq.hasta + 0.05);
         if corta
             && dt > 0.0
+            && let Some((de, a, umbral)) = tramo
             && let Ok(g) = manos.get(s.mano)
         {
-            let (base, punta) = (g.transform_point(Vec3::Y * 0.3), g.transform_point(Vec3::Y * s.filo));
-            s.puntos.push_back((base, punta, DURA));
+            // El puño avanza a lo largo del brazo: su estela es ancha en vertical.
+            let (base, punta) = if umbral > 0.0 {
+                (g.translation() + Vec3::Y * de, g.translation() + Vec3::Y * a)
+            } else {
+                (g.transform_point(Vec3::Y * de), g.transform_point(Vec3::Y * a))
+            };
+            let lento = s.previo.is_some_and(|p| p.distance(base) < umbral * dt);
+            s.previo = Some(base);
+            if lento {
+                s.puntos.clear();
+            } else {
+                s.puntos.push_back((base, punta, DURA));
+            }
         }
         let ver = s.puntos.len() >= 2;
         let nueva = if ver { Visibility::Visible } else { Visibility::Hidden };
@@ -732,7 +1058,7 @@ fn dibujar_estelas(
             let c = |p: (Vec3, Vec3, f32), punta: bool| {
                 let k = (p.2 / DURA).clamp(0.0, 1.0);
                 let fuerza = if punta { 5.0 } else { 1.2 };
-                let c = s.color * fuerza + LinearRgba::rgb(0.5, 0.5, 0.5) * if punta { k * 2.0 } else { 0.0 };
+                let c = color * fuerza + LinearRgba::rgb(0.5, 0.5, 0.5) * if punta { k * 2.0 } else { 0.0 };
                 [c.red, c.green, c.blue, k * k * if punta { 0.85 } else { 0.25 }]
             };
             let (pb, pt, qb, qt) = (c(p, false), c(p, true), c(q, false), c(q, true));

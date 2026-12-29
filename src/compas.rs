@@ -64,6 +64,7 @@ const FRASES: [[u8; 4]; 3] = [
 
 /// Un golpe a tiempo que aún no ha alcanzado a nadie.
 struct Pendiente {
+    id: u64,
     caduca: f64,
     racha: u32,
     puntos: u32,
@@ -97,14 +98,17 @@ pub struct Compas {
     pub juicio: Option<(Juicio, f64)>,
     /// Últimas acciones a tiempo: (casilla, acción).
     pub notas: Vec<(i64, Accion)>,
-    /// Remate, tiempo en que cae y tiempo en que empezó su secuencia.
-    remate: Option<(Remate, f64, f64)>,
+    /// Remate, tiempo en que cae e identificador de su última nota.
+    remate: Option<(Remate, f64, u64)>,
     /// Enemigos rematados a ritmo: (tiempo en que estallan, lugar).
     estallidos: Vec<(f64, Vec3)>,
     pendientes: Vec<Pendiente>,
-    impactos: Vec<f64>,
+    ultima: u64,
+    impactos: Vec<u64>,
+    pub pronto: u32,
+    pub tarde: u32,
     usado: i64,
-    frases: [u8; 2],
+    frases: [u8; 3],
     compas: i64,
     previo: f64,
     /// Tiempos de pelea sin acertar un golpe.
@@ -136,8 +140,11 @@ impl Default for Compas {
             estallidos: Vec::new(),
             pendientes: Vec::new(),
             impactos: Vec::new(),
+            ultima: 0,
+            pronto: 0,
+            tarde: 0,
             usado: i64::MIN / 2,
-            frases: [0; 2],
+            frases: [0; 3],
             compas: i64::MIN / 2,
             previo: 0.0,
             ocio: 0.0,
@@ -146,6 +153,19 @@ impl Default for Compas {
 }
 
 impl Compas {
+    /// Avanza con el reloj del cuadro y se corrige poco a poco hacia `medida`:
+    /// el audio informa de su posición a escalones y seguirlos se ve a tirones.
+    pub fn seguir(&mut self, medida: f64, dt: f32) {
+        let previsto = self.pos + (dt / self.periodo) as f64;
+        let error = medida - previsto;
+        self.pos = if error.abs() * self.periodo as f64 > 0.12 {
+            medida
+        } else {
+            // Nunca retrocede.
+            (previsto + error * (1.0 - (-3.0 * dt as f64).exp())).max(self.pos)
+        };
+    }
+
     pub fn activo(&self) -> bool {
         self.fuente != Fuente::Nada
     }
@@ -187,13 +207,13 @@ impl Compas {
     /// Nota dorada: vale el doble. Puede caer a contratiempo.
     pub fn dorada(&self, casilla: i64) -> bool {
         let t = casilla - self.acento * 2;
-        let cual = t.div_euclid(8) - self.compas;
-        (0..2).contains(&cual)
+        let cual = t.div_euclid(8) - self.compas + 1;
+        (0..3).contains(&cual)
             && self.frases[cual as usize] >> t.rem_euclid(8) & 1 == 1
             && (casilla.rem_euclid(2) == 0 || self.medios())
     }
 
-    fn valida(&self, casilla: i64) -> bool {
+    pub(crate) fn valida(&self, casilla: i64) -> bool {
         casilla.rem_euclid(2) == 0 || self.medios() && (self.doble || self.dorada(casilla))
     }
 
@@ -216,7 +236,12 @@ impl Compas {
         }
         // La figura se repite cuatro compases: da tiempo a aprenderla.
         let elegir = |c: i64| FRASES[self.nivel()][c.div_euclid(4).wrapping_mul(7).wrapping_add(c.div_euclid(16)).rem_euclid(4) as usize];
-        self.frases = [if c == self.compas + 1 { self.frases[1] } else { elegir(c) }, elegir(c + 1)];
+        // La última subdivisión también determina el margen al entrar al compás.
+        self.frases = if c == self.compas + 1 {
+            [self.frases[1], self.frases[2], elegir(c + 1)]
+        } else {
+            [elegir(c - 1), elegir(c), elegir(c + 1)]
+        };
         self.compas = c;
     }
 
@@ -236,6 +261,23 @@ impl Compas {
         self.encajar_en(segundos, if self.periodo > 0.7 { 0.5 } else { 1.0 })
     }
 
+    /// Los ataques normales siguen el bombo. Para los fuertes se busca el
+    /// primer o tercer pulso, siempre que la preparación no quede demasiado larga.
+    pub fn ataque_enemigo(&self, natural: f32, fuerte: bool) -> f32 {
+        if !self.activo() { return natural; }
+        let periodo = self.periodo as f64;
+        let minimo = (natural as f64 * 0.75).max(periodo * 0.5);
+        let pulso = (self.pos + minimo / periodo).ceil();
+        let espera = (pulso - self.pos) * periodo;
+        let sin_acento = (pulso as i64 - self.acento).rem_euclid(2) != 0;
+        let acentuado = espera + periodo;
+        if fuerte && sin_acento && acentuado <= natural as f64 + 0.70 {
+            acentuado as f32
+        } else {
+            espera as f32
+        }
+    }
+
     /// Como `encajar`, pero también vale caer a contratiempo.
     pub fn encajar_medio(&self, segundos: f32) -> f32 {
         if self.activo() { self.encajar_en(segundos, 0.5) } else { segundos }
@@ -251,7 +293,7 @@ impl Compas {
     /// Partida nueva: conserva la música y olvida todo lo demás.
     pub fn reiniciar(&mut self) {
         let Compas { fuente, pos, periodo, energia, acento, .. } = *self;
-        *self = Compas { fuente, pos, periodo, energia, acento, previo: pos, ..default() };
+        *self = Compas { fuente, pos, periodo, energia, acento, ultima: self.ultima, previo: pos, ..default() };
     }
 
     /// La música cambió de fuente: conserva la racha y olvida la numeración vieja.
@@ -267,34 +309,80 @@ impl Compas {
         self.impactos.clear();
     }
 
-    /// Valora una acción hecha ahora mismo. Devuelve también lo que multiplica su daño.
-    fn juzgar(&mut self, accion: Accion) -> (Juicio, bool, f32) {
-        let (h, e) = self.casilla();
-        let e = e.abs();
+    /// La diana y el combate consultan la misma ventana, incluso a contratiempo.
+    pub(crate) fn ventana(&self) -> (i64, f32, Juicio) {
+        let (h, error) = self.casilla();
+        let e = error.abs();
         let t = self.periodo;
         let (mut perfecto, mut bien) = ((t * 0.15).min(0.07) * self.margen, (t * 0.28).min(0.135) * self.margen);
-        if self.valida(h - 1) || self.valida(h + 1) {
+        if self.valida(if error < 0.0 { h - 1 } else { h + 1 }) {
             // Con una casilla al lado las ventanas se tocarían.
             (perfecto, bien) = (perfecto.min(t * 0.14), bien.min(t * 0.19));
         }
-        let j = if h == self.usado || e >= bien {
-            // Repetir en la misma casilla es aporrear el botón, no ir a ritmo.
+        let juicio = if e >= bien {
             Juicio::Fuera
         } else if e < perfecto {
             Juicio::Perfecto
         } else {
             Juicio::Bien
         };
+        (h, error, juicio)
+    }
+
+    pub(crate) fn disponible(&self, h: i64) -> bool {
+        h != self.usado && self.valida(h)
+    }
+
+    pub fn repetidos(&self) -> u32 {
+        self.fallos.saturating_sub(self.pronto + self.tarde)
+    }
+
+    pub fn consejo(&self) -> Option<&'static str> {
+        let repetidos = self.repetidos();
+        if self.fallos < 3 { return None; }
+        if repetidos > self.pronto.max(self.tarde) {
+            Some("Espera el siguiente aro antes de volver a pulsar.")
+        } else if self.pronto > self.tarde {
+            Some("Espera un poco más a que se cierre el aro.")
+        } else if self.tarde > self.pronto {
+            Some("Anticípate un poco al cierre del aro.")
+        } else {
+            Some("Sigue el bombo con un golpe ligero por pulso.")
+        }
+    }
+
+    pub(crate) fn aviso_fallo(&self) -> &'static str {
+        let (h, error, juicio) = self.ventana();
+        if h == self.usado && juicio != Juicio::Fuera {
+            "Pulso repetido"
+        } else if error < 0.0 {
+            "Muy pronto"
+        } else {
+            "Tarde"
+        }
+    }
+
+    /// Valora una acción hecha ahora mismo. Devuelve también lo que multiplica su daño.
+    fn juzgar(&mut self, accion: Accion) -> (Juicio, bool, f32) {
+        let (h, error, precision) = self.ventana();
+        let j = if self.disponible(h) { precision } else { Juicio::Fuera };
+        let t = self.periodo;
         if j == Juicio::Fuera {
             // Esquivar es defensa: hacerlo a destiempo no castiga.
             if accion != Esquivar {
-                self.racha = self.racha.saturating_sub(3);
-                self.cargas = self.cargas.saturating_sub(1);
+                // El ritmo premia; fallarlo corta la secuencia, pero no arruina la pelea.
+                self.racha = self.racha.saturating_sub(1);
                 self.fallos += 1;
+                if precision == Juicio::Fuera {
+                    if error < 0.0 { self.pronto += 1; } else { self.tarde += 1; }
+                }
                 self.notas.clear();
                 self.juicio = Some((j, self.pos));
             }
-            return (j, false, 0.6);
+            // Un segundo ataque sobre la misma nota no debe competir con
+            // seguir el pulso, especialmente en canciones lentas.
+            let factor = if precision != Juicio::Fuera { 0.6 } else { 0.75 };
+            return (j, false, factor);
         }
         let dorada = self.dorada(h);
         // El daño depende del tiempo que ocupa el golpe: la canción no decide la
@@ -308,12 +396,14 @@ impl Compas {
             Fuerte => x *= DANO_CARGA[std::mem::take(&mut self.cargas) as usize],
             _ => {}
         }
+        self.ultima += 1;
         self.usado = h;
         self.perfectos += (j == Juicio::Perfecto) as u32;
         self.buenas += (j == Juicio::Bien) as u32;
         if accion != Esquivar {
             let base = if j == Juicio::Perfecto { 100 } else { 60 };
             self.pendientes.push(Pendiente {
+                id: self.ultima,
                 caduca: self.pos + 3.0,
                 racha: 1 + dorada as u32,
                 puntos: base * (1 + dorada as u32),
@@ -327,7 +417,7 @@ impl Compas {
             self.notas.remove(0);
         }
         if let Some(r) = REMATES.iter().find(|r| self.notas.iter().map(|n| n.1).eq(r.2)) {
-            self.remate = Some((r.0, (h as f64 / 2.0).floor() + 1.0, self.notas[0].0 as f64 / 2.0));
+            self.remate = Some((r.0, (h as f64 / 2.0).floor() + 1.0, self.ultima));
             self.notas.clear();
         }
         self.juicio = Some((j, self.pos));
@@ -352,16 +442,16 @@ impl Compas {
 pub fn juzgar(
     mut commands: Commands,
     mut c: ResMut<Compas>,
+    mut aciertos: MessageReader<NotaAcertada>,
     mut leer: ParamSet<(MessageReader<Suceso>, MessageWriter<Suceso>)>,
     mut danos: MessageWriter<Dano>,
     mut heroe: Query<(Entity, &mut Actor, &Transform), With<Jugador>>,
     otros: Query<(Entity, &Actor, &Transform), Without<Jugador>>,
 ) {
-    let (mut golpes, mut aciertos, mut rematados, mut defensas) = (0, 0, Vec::new(), Vec::new());
+    let (mut golpes, mut rematados, mut defensas) = (0, Vec::new(), Vec::new());
     for s in leer.p0().read() {
         match *s {
             Suceso::Impacto { a_heroe: true, .. } => golpes += 1,
-            Suceso::Impacto { a_heroe: false, .. } => aciertos += 1,
             Suceso::Muerte { pos, a_ritmo: true, .. } => rematados.push(pos),
             // Los golpes enemigos caen en el pulso: pararlos o esquivarlos en el
             // último instante también es tocar a tiempo.
@@ -370,13 +460,17 @@ pub fn juzgar(
         }
     }
     let Ok((yo, mut a, tf)) = heroe.single_mut() else { return };
-    c.doble = a.clase.ficha().doble;
+    c.doble = a.estilo().doble;
+    if a.intencion.accion.is_some() {
+        a.en_espera = Some(RitmoAccion { nota: None, factor: 1.0, lanza: false });
+    }
     // Un salto grande es una pausa o un cambio de canción, no tiempo de pelea.
     let pasa = (c.pos - c.previo).clamp(0.0, 0.5);
     c.previo = c.pos;
     if !c.activo() {
         // Sin pulso no hay racha ni cargas (un pódcast, por ejemplo): se pega como
         // con una racha media para que la partida siga siendo ganable.
+        if let Some(r) = &mut a.en_espera { r.factor = RANGOS[2].2; }
         (a.ritmo_x, a.a_ritmo) = (RANGOS[2].2, false);
         return;
     }
@@ -389,11 +483,12 @@ pub fn juzgar(
     }
     // La racha exige acertar: el golpe a tiempo cuenta cuando alcanza a alguien.
     c.pendientes.retain(|p| p.caduca > ahora);
-    c.impactos.retain(|t| ahora - t < 12.0);
-    if aciertos > 0 {
-        c.impactos.push(ahora);
-        if !c.pendientes.is_empty() {
-            let p = c.pendientes.remove(0);
+    let ultima = c.ultima;
+    c.impactos.retain(|&id| id + 8 >= ultima);
+    for &NotaAcertada(id) in aciertos.read() {
+        if let Some(i) = c.pendientes.iter().position(|p| p.id == id) {
+            let p = c.pendientes.swap_remove(i);
+            c.impactos.push(id);
             c.premiar(p.racha, p.puntos);
             if p.puntos.is_multiple_of(100) && a.vivo() {
                 a.vida = (a.vida + c.vampiro).min(a.vida_max);
@@ -412,18 +507,23 @@ pub fn juzgar(
         c.ocio -= 1.0;
         c.racha = c.racha.saturating_sub(1);
     }
-    let puede = matches!(a.estado, Estado::Libre | Estado::Bloqueo | Estado::Ataque { .. } | Estado::Esquivar { .. });
+    let puede = matches!(a.estado, Estado::Libre | Estado::Bloqueo | Estado::Ataque { .. } | Estado::Esquivar { .. } | Estado::Deslizar { .. });
     if let Some(accion) = a.intencion.accion
         && puede
+        && !accion.es_movimiento()
         && !(accion == Accion::Especial && a.energia < COSTO_ESPECIAL)
     {
+        // Con las tres cargas, el fuerte levanta al enemigo.
+        let cargado = accion == Fuerte && c.cargas == CARGAS_MAX;
         let (j, dorada, x) = c.juzgar(accion);
-        a.a_ritmo = j != Juicio::Fuera;
-        a.ritmo_x = x * if a.a_ritmo { a.clase.ficha().ritmo_x } else { 1.0 };
-        if accion == Accion::Especial {
-            // Cuesta media barra: vale lo mismo en cualquier canción.
-            a.ritmo_x = if a.a_ritmo { RANGOS[c.rango()].2 } else { 0.85 };
-        }
+        let nota = (j != Juicio::Fuera).then_some(c.ultima);
+        let factor = match (accion, nota.is_some()) {
+            (Accion::Especial, true) => RANGOS[c.rango()].2,
+            (Accion::Especial, false) => 0.85,
+            (_, true) => x * a.estilo().ritmo_x,
+            (_, false) => x,
+        };
+        a.en_espera = Some(RitmoAccion { nota, factor, lanza: cargado && nota.is_some() });
         if j == Juicio::Perfecto {
             a.dar_energia(3.0);
         }
@@ -450,19 +550,19 @@ pub fn juzgar(
         ev.write(Suceso::Estallido { pos: p });
         for (e, _, t) in otros.iter().filter(|(_, o, t)| o.vivo() && t.translation.distance(p) < radio) {
             let origen = if t.translation.distance(p) > 0.1 { p } else { pos };
-            danos.write(Dano { victima: e, atacante: yo, cantidad: 16.0 * fuerza, origen, empuje: 6.0, cuerpo_a_cuerpo: false });
+            danos.write(Dano { nota: Some(NOTA_EN_CADENA), victima: e, atacante: yo, cantidad: 16.0 * fuerza, origen, empuje: 6.0, cuerpo_a_cuerpo: false, lanza: false, directo: false, elemento: None });
         }
         false
     });
 
     // El remate cae en el tiempo siguiente al último golpe de la secuencia, y solo
     // si al menos dos de sus golpes alcanzaron a alguien.
-    let Some((remate, _, desde)) = c.remate.filter(|r| ahora >= r.1) else { return };
+    let Some((remate, _, ultima)) = c.remate.filter(|r| ahora >= r.1) else { return };
     c.remate = None;
-    if !a.vivo() || c.impactos.iter().filter(|t| **t > desde - 0.3).count() < 2 {
+    if !a.vivo() || c.impactos.iter().filter(|id| (ultima - 3..=ultima).contains(*id)).count() < 2 {
         return;
     }
-    let color = a.clase.ficha().color;
+    let color = a.color();
     let x = RANGOS[c.rango()].2;
     c.puntos += 400 * (1 + c.rango() as u32);
     ev.write(Suceso::Remate { pos, remate });
@@ -472,7 +572,7 @@ pub fn juzgar(
         Remate::Crescendo => {
             ev.write(Suceso::Onda { pos, radio: 5.5, color });
             for (e, _) in cerca.into_iter().filter(|(_, p)| p.distance(pos) < 6.0) {
-                danos.write(Dano { victima: e, atacante: yo, cantidad: 34.0 * x, origen: pos, empuje: 11.0, cuerpo_a_cuerpo: false });
+                danos.write(Dano { nota: None, victima: e, atacante: yo, cantidad: 34.0 * x, origen: pos, empuje: 11.0, cuerpo_a_cuerpo: false, lanza: false, directo: false, elemento: None });
             }
         }
         Remate::Armonia => {
@@ -484,6 +584,7 @@ pub fn juzgar(
             for (i, (_, p)) in cerca.into_iter().take(3).enumerate() {
                 commands.spawn((
                     Meteoro {
+                        nota: None,
                         bando: Bando::Heroe,
                         dueno: yo,
                         t: 0.0,
@@ -499,5 +600,80 @@ pub fn juzgar(
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn enemigos_siguen_el_bombo_y_el_acento_de_la_cancion() {
+        let mut c = Compas::default();
+        assert_eq!(c.ataque_enemigo(0.31, true), 0.31);
+        c.fuente = Fuente::Externa;
+        for ppm in [75.0, 126.0, 175.0] {
+            c.periodo = 60.0 / ppm;
+            for acento in [0, 1] {
+                c.acento = acento;
+                for i in -10..100 {
+                    c.pos = i as f64 / 10.0;
+                    let normal = c.ataque_enemigo(0.9, false);
+                    let fuerte = c.ataque_enemigo(0.9, true);
+                    for espera in [normal, fuerte] {
+                        let cae = c.pos + (espera / c.periodo) as f64;
+                        assert!((cae - cae.round()).abs() < 1e-5);
+                        assert!(espera >= 0.675 - 1e-5);
+                    }
+                    if normal + c.periodo < 1.599 {
+                        let cae = c.pos + (fuerte / c.periodo) as f64;
+                        assert_eq!((cae.round() as i64 - acento).rem_euclid(2), 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn el_contratiempo_solo_estrecha_su_lado() {
+        let mut c = Compas::default();
+        c.frasear(); // La casilla 3 es dorada.
+        assert!(c.dorada(3));
+        c.pos = 0.78;
+        assert_eq!(c.ventana().2, Juicio::Bien);
+        c.pos = 1.22;
+        assert_eq!(c.ventana().2, Juicio::Fuera);
+        assert_eq!(c.aviso_fallo(), "Tarde");
+        c.pos = 1.28;
+        assert_eq!(c.aviso_fallo(), "Muy pronto");
+        c.pos = 1.5;
+        assert_eq!(c.juzgar(Ligero).0, Juicio::Perfecto);
+        assert!(!c.disponible(3));
+        assert_eq!(c.juzgar(Ligero).0, Juicio::Fuera);
+        assert_eq!(c.aviso_fallo(), "Pulso repetido");
+    }
+
+    #[test]
+    fn el_resumen_separa_adelantos_retrasos_y_repeticiones() {
+        let mut c = Compas::default();
+        for pos in [0.6, 1.6, 2.6, 3.4, 4.0, 4.0] {
+            c.pos = pos;
+            c.juzgar(Ligero);
+        }
+        assert_eq!((c.pronto, c.tarde, c.repetidos()), (3, 1, 1));
+        assert!(c.consejo().unwrap().starts_with("Espera un poco"));
+        c.reiniciar();
+        assert_eq!((c.pronto, c.tarde, c.repetidos()), (0, 0, 0));
+    }
+
+    #[test]
+    fn al_cambiar_de_compas_se_recuerda_la_ultima_dorada() {
+        let mut c = Compas { pos: 35.5, ..default() };
+        c.frasear();
+        assert!(c.dorada(71));
+        c.energia = 0.1;
+        c.pos = 36.0;
+        c.frasear();
+        assert!(c.dorada(71));
     }
 }

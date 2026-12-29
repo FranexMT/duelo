@@ -88,12 +88,14 @@ fn el_combo_recorre_todos_los_golpes_y_vuelve_a_empezar() {
 
 fn recibir(app: &mut App, victima: Entity, atacante: Entity) {
     app.world_mut().write_message(Dano {
+        nota: None,
         victima,
         atacante,
         cantidad: 20.0,
         origen: Vec3::new(0.0, 0.0, -2.0),
         empuje: 4.0,
         cuerpo_a_cuerpo: true,
+        lanza: false, directo: true, elemento: None,
     });
     app.update();
 }
@@ -180,7 +182,7 @@ fn partida(heroe: Clase, modo: Modo, semilla: u32) -> (bool, f32, usize) {
         .insert_resource(Azar::new(semilla));
     let mut p = app.world_mut().resource_mut::<Partida>();
     (p.heroe, p.modo, p.automatico) = (heroe, modo, true);
-    p.rival = HEROES[(heroe as usize + 1 + semilla as usize % 3) % 4];
+    p.rival = HEROES[(heroe as usize + 1 + semilla as usize % 3) % HEROES.len()];
     app.world_mut().run_system_cached(empezar).unwrap();
     app.world_mut().resource_mut::<NextState<Pantalla>>().set(Pantalla::Juego);
     for _ in 0..60 * 900 {
@@ -213,4 +215,97 @@ fn las_partidas_terminan_y_todos_los_heroes_pueden_ganar() {
         }
         assert!(malos.is_empty(), "nunca ganan: {malos:?}");
     });
+}
+
+fn duelista(app: &mut App) -> Entity {
+    let h = poner(app, Clase::Caballero, Bando::Heroe, 0.0);
+    let mut a = app.world_mut().get_mut::<Actor>(h).unwrap();
+    a.local = true;
+    a.duelo = true;
+    h
+}
+
+#[test]
+fn duelo_fintar_cuesta_y_no_regala_parry() {
+    let mut app = app();
+    let h = duelista(&mut app);
+    let e = poner(&mut app, Clase::Esbirro, Bando::Enemigo, -2.0);
+    ordenar(&mut app, h, Accion::Fuerte);
+    pasar(&mut app, 0.08);
+    {
+        let mut a = app.world_mut().get_mut::<Actor>(h).unwrap();
+        a.intencion.para = true;
+        a.intencion.bloquear = true;
+    }
+    app.update();
+    assert_eq!(actor(&app, h).estado, Estado::Bloqueo);
+    assert_eq!(actor(&app, h).aguante, 88.);
+    recibir(&mut app, h, e);
+    assert_eq!(actor(&app, h).vida, 140.);
+    assert!(actor(&app, h).contra <= 0.);
+}
+
+#[test]
+fn duelo_esquiva_precisa_devuelve_aguante_y_permite_castigar() {
+    let mut app = app();
+    let h = duelista(&mut app);
+    let e = poner(&mut app, Clase::Esbirro, Bando::Enemigo, -2.0);
+    ordenar(&mut app, h, Accion::Esquivar);
+    pasar(&mut app, 0.10);
+    recibir(&mut app, h, e);
+    recibir(&mut app, h, e);
+    assert_eq!(actor(&app, h).aguante, 88.);
+    ordenar(&mut app, h, Accion::Ligero);
+    pasar(&mut app, 0.05);
+    assert!(matches!(actor(&app, h).estado, Estado::Ataque { .. }));
+}
+
+#[test]
+fn duelo_escape_solo_en_impactos_normales_y_con_reserva() {
+    for (dura, aguante, permitido) in [(0.4, 60., true), (0.4, 40., false), (0.85, 100., false), (1.1, 100., false)] {
+        let mut app = app();
+        let h = duelista(&mut app);
+        {
+            let mut a = app.world_mut().get_mut::<Actor>(h).unwrap();
+            a.cambiar(Estado::Golpeado { dura });
+            a.t = 0.2;
+            a.aguante = aguante;
+        }
+        ordenar(&mut app, h, Accion::Esquivar);
+        app.update();
+        assert_eq!(matches!(actor(&app, h).estado, Estado::Esquivar { .. }), permitido);
+        if permitido { assert!((actor(&app, h).aguante - 16.).abs() < 1.); }
+    }
+}
+
+#[test]
+fn duelo_fallar_fuerte_deja_una_ventana_de_castigo() {
+    let mut app = app();
+    let h = duelista(&mut app);
+    ordenar(&mut app, h, Accion::Fuerte);
+    pasar(&mut app, 0.56);
+    ordenar(&mut app, h, Accion::Esquivar);
+    app.update();
+    assert!(matches!(actor(&app, h).estado, Estado::Ataque { .. }));
+    pasar(&mut app, 0.22);
+    assert!(matches!(actor(&app, h).estado, Estado::Esquivar { .. }));
+}
+
+#[test]
+fn duelo_repetir_guardia_no_renueva_la_parada() {
+    let mut app = app();
+    let h = duelista(&mut app);
+    let e = poner(&mut app, Clase::Esbirro, Bando::Enemigo, -2.0);
+    for bloquear in [true, false, true] {
+        app.world_mut().get_mut::<Actor>(h).unwrap().intencion.bloquear = bloquear;
+        app.update();
+    }
+    recibir(&mut app, h, e);
+    assert!(actor(&app, h).contra <= 0.);
+    assert!(actor(&app, h).aguante < 100.);
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.bloquear = false;
+    pasar(&mut app, 0.5);
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.bloquear = true;
+    recibir(&mut app, h, e);
+    assert!(actor(&app, h).contra > 0.);
 }

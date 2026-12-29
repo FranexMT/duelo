@@ -18,13 +18,15 @@ pub struct Leccion {
 }
 
 /// Qué se pide y cuántas veces. `{L}`, `{F}`, `{E}` y `{B}` son los botones.
-pub const LECCIONES: [(&str, u32); 7] = [
+pub const LECCIONES: [(&str, u32); 9] = [
     ("Muévete con {M} y acércate al esqueleto", 1),
-    ("Pega con {L} justo cuando el aro claro se cierre bajo tus pies", 6),
-    ("Tres golpes a tiempo llenan tus cargas: gástalas con {F}", 2),
-    ("Las marcas doradas valen el doble. Acierta en una", 2),
-    ("Esquiva con {E} cuando se cierre su aro rojo", 2),
-    ("Bloquea con {B} justo antes del golpe: es una parada", 2),
+    ("Salta con {S} y vuelve a pulsar en el aire: doble salto", 2),
+    ("Deslízate con {D} mientras corres", 2),
+    ("Pega con {L} cuando el aro que rodea al enemigo se cierre", 6),
+    ("Llena los tres puntos con golpes a tiempo y lánzalo por los aires con {F}", 2),
+    ("Los aros dorados valen el doble. Acierta en ellos", 2),
+    ("Esquiva con {E} cuando se cierre la señal roja sobre su cabeza", 2),
+    ("Pulsa {B} cuando la señal se ponga dorada: es un parry", 2),
     ("Toca Crescendo: {L}, {L}, {L}, {F}, un golpe por tiempo", 1),
 ];
 
@@ -69,7 +71,7 @@ fn ensenar(
     h.vida = h.vida.max(h.vida_max * 0.5);
     a.vida_max = 9999.0;
     a.vida = a.vida_max;
-    let ataca = matches!(l.paso, 4 | 5);
+    let ataca = matches!(l.paso, 6 | 7);
     if ataca && !piensa {
         commands.entity(e).insert(Ia::default());
     } else if !ataca && piensa {
@@ -80,17 +82,19 @@ fn ensenar(
     let mut hecho = 0;
     for s in sucesos.read() {
         hecho += match (l.paso, *s) {
-            (1, Suceso::Nota { juicio, .. }) if juicio != Juicio::Fuera => 1,
-            (3, Suceso::Nota { dorada: true, .. }) => 1,
-            (4, Suceso::EsquivaPerfecta { heroe: true, .. }) => 1,
-            (5, Suceso::Parada { heroe: true, .. }) => 1,
-            (6, Suceso::Remate { remate: Remate::Crescendo, .. }) => 1,
+            (1, Suceso::Salto { doble: true, .. }) => 1,
+            (2, Suceso::Desliza { inicio: true, .. }) => 1,
+            (3, Suceso::Nota { juicio, .. }) if juicio != Juicio::Fuera => 1,
+            (5, Suceso::Nota { dorada: true, .. }) => 1,
+            (6, Suceso::EsquivaPerfecta { heroe: true, .. }) => 1,
+            (7, Suceso::Parada { heroe: true, .. }) => 1,
+            (8, Suceso::Remate { remate: Remate::Crescendo, .. }) => 1,
             _ => 0,
         };
     }
     match l.paso {
         0 if donde.translation.distance(tf.translation) < 3.5 => hecho = 1,
-        2 => {
+        4 => {
             // Cuenta el fuerte que gasta la carga completa.
             if *cargado && c.cargas == 0 {
                 hecho = 1;

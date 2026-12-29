@@ -1,4 +1,6 @@
-use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
+use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::entity::EntityHashMap;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -17,7 +19,7 @@ struct Antorcha {
 }
 
 #[derive(Component)]
-struct Luna;
+pub(crate) struct Luna;
 
 /// Color de las llamas, de la luna y de la niebla en cada sala.
 const AMBIENTE: [([f32; 3], [f32; 3], [f32; 3]); 2] = [
@@ -151,6 +153,13 @@ fn construir(
     for lado in 0..4 {
         let giro = lado as f32 * FRAC_PI_2;
         let q = Quat::from_rotation_y(giro);
+        // Una luz por muro para sus dos antorchas: iluminar es lo que más cuesta dibujar.
+        let base = 2_300_000.0;
+        commands.spawn((
+            PointLight { color: Color::srgb(1.0, 0.55, 0.22), intensity: base, range: 14.0, radius: 0.2, ..default() },
+            Transform::from_translation(q * Vec3::new(0.0, 4.2, -14.2)),
+            Antorcha { fase: azar.rango(0.0, 50.0), base },
+        ));
         for x in [-10.0, 10.0] {
             commands.spawn((
                 SceneRoot(antorcha.clone()),
@@ -158,12 +167,6 @@ fn construir(
                 Tapa::Muro(lado),
             ));
             let pos = q * Vec3::new(x, 3.5, -15.35);
-            let base = 1_100_000.0;
-            commands.spawn((
-                PointLight { color: Color::srgb(1.0, 0.55, 0.22), intensity: base, range: 11.5, radius: 0.2, ..default() },
-                Transform::from_translation(pos),
-                Antorcha { fase: azar.rango(0.0, 50.0), base },
-            ));
             commands.spawn((
                 Mesh3d(llama.clone()),
                 MeshMaterial3d(fuego.clone()),
@@ -179,7 +182,7 @@ fn construir(
     commands.spawn((
         Luna,
         DirectionalLight { color: Color::srgb(0.62, 0.72, 1.0), illuminance: 3600.0, shadows_enabled: true, ..default() },
-        CascadeShadowConfigBuilder { maximum_distance: 30.0, first_cascade_far_bound: 12.0, num_cascades: 2, ..default() }.build(),
+        crate::cielo::sombras_cripta(),
         Transform::from_xyz(9.0, 19.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
@@ -201,20 +204,21 @@ fn construir(
     }
 }
 
-fn titilar(time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight, (With<Foco>, Without<Antorcha>)>, mut q: Query<(&Antorcha, &mut Transform, Option<&mut PointLight>)>) {
+fn titilar(partida: Res<Partida>, time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight, (With<Foco>, Without<Antorcha>)>, mut q: Query<(&Antorcha, &mut Transform, Option<&mut PointLight>)>) {
     let t = time.elapsed_secs();
     // Todo el fuego late con la música, más cuanto más fuerte suena.
+    let exterior = partida.modo == crate::partida::Modo::Mundo;
     let late = compas.latido() * (0.25 + 0.6 * compas.energia);
     for mut l in &mut foco {
         let c = if compas.rango() == 0 { [0.35, 0.12, 1.0] } else { COLOR_RANGO[compas.rango()] };
         l.color = Color::linear_rgb(c[0], c[1], c[2]);
-        l.intensity = 70_000.0 + 420_000.0 * late;
+        l.intensity = if exterior { 0.0 } else { 70_000.0 + 420_000.0 * late };
     }
     for (a, mut tf, luz) in &mut q {
         let s = t + a.fase;
         let k = 1.0 + 0.10 * (s * 11.0).sin() + 0.08 * (s * 17.3).sin() + 0.05 * (s * 5.1).sin() + late;
         match luz {
-            Some(mut l) => l.intensity = a.base * k,
+            Some(mut l) => l.intensity = if exterior { 0.0 } else { a.base * k },
             None => tf.scale = Vec3::new(1.0, 1.9 * k * k, 1.0),
         }
     }
@@ -223,23 +227,37 @@ fn titilar(time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight
 /// Tras cada jefe se pasa a otra sala: cambian las columnas y la luz.
 fn ambientar(
     p: Res<Partida>,
+    mut cielo: ResMut<ClearColor>,
     mut actual: Local<usize>,
     fuego: Res<Fuego>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut antorchas: Query<&mut PointLight, With<Antorcha>>,
     mut luna: Single<&mut DirectionalLight, With<Luna>>,
-    mut niebla: Single<&mut DistanceFog>,
+    mut nieblas: Query<&mut DistanceFog>,
 ) {
-    if *actual == p.sala {
+    let exterior = p.modo == crate::partida::Modo::Mundo;
+    let indice = if exterior { 2 } else { p.sala };
+    if *actual == indice {
         return;
     }
-    *actual = p.sala;
-    let (f, l, n) = AMBIENTE[p.sala];
+    *actual = indice;
+    cielo.0 = if exterior { Color::srgb(0.56, 0.75, 0.9) } else { Color::srgb(0.02,0.018,0.045) };
+    let (f, l, n) = if exterior {
+        ([0.95, 0.6, 0.25], [1.0, 0.92, 0.82], [0.66, 0.70, 0.76])
+    } else { AMBIENTE[p.sala] };
+    luna.illuminance = if exterior { 21000.0 } else { 3600.0 };
     for mut a in &mut antorchas {
         a.color = Color::srgb(f[0], f[1], f[2]);
     }
     luna.color = Color::srgb(l[0], l[1], l[2]);
-    niebla.color = Color::srgb(n[0], n[1], n[2]);
+    for mut niebla in &mut nieblas {
+        niebla.falloff = if exterior { FogFalloff::Linear { start: 18.0, end: 230.0 } }
+            else { FogFalloff::Linear { start: 14.0, end: 52.0 } };
+        niebla.color = Color::srgb(n[0], n[1], n[2]);
+        // Hacia el sol la bruma se dora.
+        (niebla.directional_light_color, niebla.directional_light_exponent) =
+            if exterior { (Color::srgba(1.0, 0.66, 0.38, 0.42), 6.0) } else { (Color::NONE, 8.0) };
+    }
     if let Some(m) = mats.get_mut(&fuego.0) {
         m.base_color = Color::linear_rgb(f[0].powi(2) * 14.0, f[1].powi(2) * 14.0, f[2].powi(2) * 14.0);
     }
@@ -256,30 +274,62 @@ fn flotar(time: Res<Time>, mut q: Query<(&Pavesa, &mut Transform)>) {
     }
 }
 
-/// Quita de en medio lo que quede entre la cámara y el héroe.
-fn despejar(partida: Res<Partida>, cam: Single<(&Transform, &Camara)>, mut q: Query<(&Tapa, &mut Visibility)>) {
-    let (c, foco) = (cam.0.translation, cam.1.foco);
-    let muro: [bool; 4] = std::array::from_fn(|lado| {
-        let fuera = Quat::from_rotation_y(lado as f32 * FRAC_PI_2) * Vec3::NEG_Z;
-        c.dot(fuera) > ARENA - 0.6
-    });
-    let columna: [bool; 8] = std::array::from_fn(|i| {
-        let (x, z, r) = SALAS[partida.sala][i];
-        let alto = if r < 1.5 { 6.0 } else { 3.4 };
-        (0..=20).any(|k| {
-            let p = c.lerp(foco, k as f32 / 20.0);
-            p.y < alto && Vec2::new(p.x - x, p.z - z).length() < r + 0.35
-        })
-    });
-    for (t, mut v) in &mut q {
-        let oculto = match *t {
+/// Capas de dibujo propias de cada cámara; la 0 la ven las dos.
+const CAPA: [usize; 2] = [1, 2];
+
+/// Quita de en medio lo que quede entre cada cámara y su héroe. Lo que solo estorba a
+/// una de las dos sigue a la vista de la otra.
+fn despejar(
+    mut commands: Commands,
+    partida: Res<Partida>,
+    cams: Query<(Entity, &Transform, &Camara)>,
+    mut q: Query<(Entity, &Tapa, &mut Visibility)>,
+    hijos: Query<&Children>,
+    mallas: Query<(), With<Mesh3d>>,
+    mut puestas: Local<bool>,
+    mut solo_de: Local<EntityHashMap<usize>>,
+) {
+    if !std::mem::replace(&mut *puestas, true) {
+        for (e, _, c) in &cams {
+            commands.entity(e).insert(RenderLayers::from_layers(&[0, CAPA[c.de]]));
+        }
+    }
+    let vistas = partida.vistas();
+    let mut muro = [[false; 4]; 2];
+    let mut columna = [[false; 8]; 2];
+    for (_, tf, cam) in cams.iter().filter(|c| vistas.contains(&c.2.de)) {
+        let (c, foco) = (tf.translation, cam.foco);
+        muro[cam.de] = std::array::from_fn(|lado| {
+            let fuera = Quat::from_rotation_y(lado as f32 * FRAC_PI_2) * Vec3::NEG_Z;
+            c.dot(fuera) > ARENA - 0.6
+        });
+        columna[cam.de] = std::array::from_fn(|i| {
+            let (x, z, r) = SALAS[partida.sala][i];
+            let alto = if r < 1.5 { 6.0 } else { 3.4 };
+            (0..=20).any(|k| {
+                let p = c.lerp(foco, k as f32 / 20.0);
+                p.y < alto && Vec2::new(p.x - x, p.z - z).length() < r + 0.35
+            })
+        });
+    }
+    for (e, t, mut v) in &mut q {
+        let estorba = |j: usize| match *t {
             Tapa::Suelo => false,
-            Tapa::Muro(i) => muro[i],
+            Tapa::Muro(i) => muro[j][i],
             Tapa::Columna(i) => {
                 let (sala, i) = (i / 8, i % 8);
-                (i < 4 && sala != partida.sala) || columna[i]
+                (i < 4 && sala != partida.sala) || columna[j][i]
             }
         };
+        let oculto = partida.modo == crate::partida::Modo::Mundo || vistas.clone().all(estorba);
         v.set_if_neq(if oculto { Visibility::Hidden } else { Visibility::Inherited });
+        // Capa en la que se queda: la común o la del único que debe verlo.
+        let capa = if vistas.len() < 2 || oculto || estorba(0) == estorba(1) { 0 } else { CAPA[estorba(0) as usize] };
+        if solo_de.get(&e).copied().unwrap_or(0) != capa {
+            solo_de.insert(e, capa);
+            for m in std::iter::once(e).chain(hijos.iter_descendants(e)).filter(|m| mallas.contains(*m)) {
+                commands.entity(m).insert(RenderLayers::layer(capa));
+            }
+        }
     }
 }

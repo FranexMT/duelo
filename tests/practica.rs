@@ -45,12 +45,14 @@ fn terminar(heroe: Clase) {
         if d.length() > 2.0 {
             a.intencion.mover = Vec2::new(d.x, d.z).normalize();
         }
-        a.intencion.bloquear = paso == 5 && pega;
+        a.intencion.bloquear = paso == 7 && pega;
         a.intencion.accion = match paso {
-            4 if pega => Some(Accion::Esquivar),
-            1 | 3 if toca => Some(Accion::Ligero),
-            2 if toca => Some(if llenas { Accion::Fuerte } else { Accion::Ligero }),
-            6 if toca => Some(REMATES[0].2[n % 4]),
+            1 if toca || n > 0 && a.alto > 0.5 => Some(Accion::Saltar),
+            2 if toca => Some(Accion::Deslizar),
+            6 if pega => Some(Accion::Esquivar),
+            3 | 5 if toca => Some(Accion::Ligero),
+            4 if toca => Some(if llenas { Accion::Fuerte } else { Accion::Ligero }),
+            8 if toca => Some(REMATES[0].2[n % 4]),
             _ => None,
         };
         if toca {
@@ -66,7 +68,7 @@ fn terminar(heroe: Clase) {
 }
 
 #[test]
-fn los_cuatro_heroes_completan_las_lecciones() {
+fn todos_los_heroes_completan_las_lecciones() {
     std::thread::scope(|s| {
         for h in HEROES {
             s.spawn(move || terminar(h));

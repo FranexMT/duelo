@@ -88,7 +88,7 @@ fn acertar_a_ritmo_sube_la_racha_y_pegar_al_aire_no() {
             app.world_mut().get_mut::<Actor>(h).unwrap().intencion.accion = Some(Accion::Ligero);
             app.update();
             assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Fuera);
-            assert_eq!(compas(&app).racha, antes - 3);
+            assert_eq!(compas(&app).racha, antes - 1);
         }
     }
 }
@@ -176,7 +176,7 @@ fn una_parada_del_jugador_cuenta_para_el_ritmo() {
     let e = poner(&mut app, Clase::Esbirro, Bando::Enemigo, -2.0);
     app.world_mut().get_mut::<Actor>(h).unwrap().intencion.bloquear = true;
     app.update();
-    app.world_mut().write_message(Dano { victima: h, atacante: e, cantidad: 9.0, origen: Vec3::new(0.0, 0.0, -2.0), empuje: 4.0, cuerpo_a_cuerpo: true });
+    app.world_mut().write_message(Dano { nota: None, victima: h, atacante: e, cantidad: 9.0, origen: Vec3::new(0.0, 0.0, -2.0), empuje: 4.0, cuerpo_a_cuerpo: true, lanza: false, directo: true, elemento: None });
     app.update();
     app.update();
     assert_eq!((compas(&app).racha, compas(&app).cargas), (2, 1));
@@ -417,4 +417,68 @@ fn los_enemigos_avanzan_con_el_compas_sin_ser_mas_rapidos() {
     let normal = Clase::Esbirro.ficha().velocidad;
     assert!((media / normal - 1.0).abs() < 0.08, "media {media} frente a {normal}");
     assert!(max > min * 2.0, "no se nota el paso: {min} a {max}");
+}
+
+#[test]
+fn un_golpe_tardio_no_cobra_el_perfecto_que_fallo() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    tocar(&mut app, h, Accion::Ligero, 0.0);
+    for _ in 0..18 { app.update(); }
+    let e = muneco(&mut app, -1.8);
+    let antes = app.world().get::<Actor>(e).unwrap().vida;
+    tocar(&mut app, h, Accion::Ligero, 0.17);
+    assert_eq!(compas(&app).juicio.unwrap().0, Juicio::Fuera);
+    for _ in 0..26 { app.update(); }
+    assert!(app.world().get::<Actor>(e).unwrap().vida < antes);
+    assert_eq!(compas(&app).puntos, 0);
+    assert_eq!(compas(&app).racha, 0);
+}
+
+#[test]
+fn dos_victimas_del_mismo_tajo_solo_dan_un_acierto() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    let blancos = [muneco(&mut app, -2.1), muneco(&mut app, -2.1)];
+    for (e, x) in blancos.into_iter().zip([-0.9, 0.9]) {
+        app.world_mut().get_mut::<Transform>(e).unwrap().translation.x = x;
+    }
+    tocar(&mut app, h, Accion::Ligero, 0.0);
+    for _ in 0..14 { app.update(); }
+    for e in blancos {
+        let a = app.world().get::<Actor>(e).unwrap();
+        assert!(a.vida < a.vida_max);
+    }
+    assert_eq!((compas(&app).puntos, compas(&app).racha), (100, 1));
+}
+
+#[test]
+fn un_proyectil_conserva_su_nota_al_pulsar_de_nuevo() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Maga, Bando::Heroe, 0.0);
+    let e = muneco(&mut app, -11.0);
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.apuntar = Some(Vec3::NEG_Z * 11.0);
+    tocar(&mut app, h, Accion::Ligero, 0.0);
+    for _ in 0..10 { app.update(); }
+    assert_eq!(compas(&app).puntos, 0);
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.accion = Some(Accion::Ligero);
+    for _ in 0..60 { app.update(); }
+    assert!(app.world().get::<Actor>(e).unwrap().vida < 1e6);
+    assert_eq!(compas(&app).puntos, 100);
+    assert_eq!(compas(&app).tarde, 1);
+}
+
+#[test]
+fn pulsar_antes_del_impacto_no_cambia_el_golpe_en_curso() {
+    let mut app = app();
+    let h = poner(&mut app, Clase::Caballero, Bando::Heroe, 0.0);
+    app.world_mut().resource_mut::<Compas>().cargas = CARGAS_MAX;
+    tocar(&mut app, h, Accion::Fuerte, 0.0);
+    let antes = app.world().get::<Actor>(h).unwrap().ritmo_x;
+    app.world_mut().get_mut::<Actor>(h).unwrap().intencion.accion = Some(Accion::Ligero);
+    app.update();
+    let a = app.world().get::<Actor>(h).unwrap();
+    assert!(a.a_ritmo && a.lanza);
+    assert_eq!(a.ritmo_x, antes);
+    assert_eq!(compas(&app).repetidos(), 1);
 }

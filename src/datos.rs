@@ -3,6 +3,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clase {
+    Luchador,
     Caballero,
     Barbaro,
     Picaro,
@@ -17,8 +18,9 @@ pub enum Clase {
     Nigromante,
 }
 
-pub const HEROES: [Clase; 4] = [Clase::Caballero, Clase::Barbaro, Clase::Picaro, Clase::Maga];
-pub const TODAS: [Clase; 12] = [
+pub const HEROES: [Clase; 5] = [Clase::Luchador, Clase::Caballero, Clase::Barbaro, Clase::Picaro, Clase::Maga];
+pub const TODAS: [Clase; 13] = [
+    Clase::Luchador,
     Clase::Caballero,
     Clase::Barbaro,
     Clase::Picaro,
@@ -75,6 +77,8 @@ pub struct Ataque {
     pub pasadas: u8,
     /// No se interrumpe al recibir golpes.
     pub firme: bool,
+    /// Siempre levanta del suelo a quien alcanza.
+    pub lanza: bool,
 }
 
 const BASE: Ataque = Ataque {
@@ -91,7 +95,132 @@ const BASE: Ataque = Ataque {
     efecto: Efecto::Tajo,
     pasadas: 1,
     firme: false,
+    lanza: false,
 };
+
+/// De qué está hecho un golpe: decide su color, su sonido y lo que deja.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Elemento {
+    Fuego,
+    Rayo,
+    Hielo,
+    Luna,
+}
+
+impl Elemento {
+    pub fn color(self) -> [f32; 3] {
+        match self {
+            Elemento::Fuego => [1.0, 0.32, 0.05],
+            Elemento::Rayo => [1.0, 0.86, 0.22],
+            Elemento::Hielo => [0.35, 0.8, 1.0],
+            Elemento::Luna => [0.62, 0.52, 1.0],
+        }
+    }
+}
+
+/// Armas que se recogen en plena pelea. Cada una presta el estilo de otro héroe,
+/// pega más, lleva un elemento y se rompe tras varios golpes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arma {
+    Espada,
+    Hacha,
+    Dagas,
+    Baculo,
+}
+
+impl Arma {
+    pub const TODAS: [Arma; 4] = [Arma::Espada, Arma::Hacha, Arma::Dagas, Arma::Baculo];
+    /// Lo que pega de más respecto al héroe de su estilo.
+    pub const FUERZA: f32 = 1.25;
+
+    pub fn estilo(self) -> &'static Ficha {
+        match self {
+            Arma::Espada => &CABALLERO,
+            Arma::Hacha => &BARBARO,
+            Arma::Dagas => &PICARO,
+            Arma::Baculo => &MAGA,
+        }
+    }
+
+    pub fn elemento(self) -> Elemento {
+        match self {
+            Arma::Espada => Elemento::Luna,
+            Arma::Hacha => Elemento::Fuego,
+            Arma::Dagas => Elemento::Rayo,
+            Arma::Baculo => Elemento::Hielo,
+        }
+    }
+
+    /// Golpes que aguanta.
+    pub fn usos(self) -> u8 {
+        match self {
+            Arma::Espada => 26,
+            Arma::Hacha => 22,
+            Arma::Dagas => 40,
+            Arma::Baculo => 26,
+        }
+    }
+
+    pub fn modelo(self) -> &'static str {
+        match self {
+            Arma::Espada => "armas/espada_lunar.glb",
+            Arma::Hacha => "armas/hacha_volcanica.glb",
+            Arma::Dagas => "armas/daga_tormenta.glb",
+            Arma::Baculo => "armas/baculo_glacial.glb",
+        }
+    }
+
+    pub fn icono(self) -> &'static str {
+        match self {
+            Arma::Espada => "espada",
+            Arma::Hacha => "hacha",
+            Arma::Dagas => "dagas",
+            Arma::Baculo => "baculo",
+        }
+    }
+
+    pub fn texto(self) -> (&'static str, &'static str) {
+        match self {
+            Arma::Espada => ("Espada lunar", "El último tajo del combo lanza una media luna"),
+            Arma::Hacha => ("Hacha volcánica", "Quema, y el combo acaba en llamarada"),
+            Arma::Dagas => ("Dagas de tormenta", "Dos golpes por tiempo y rayos"),
+            Arma::Baculo => ("Báculo glacial", "Dispara hielo y el combo congela"),
+        }
+    }
+}
+
+/// El arma sale volando y atraviesa a quien encuentre.
+pub static LANZAR_ARMA: Ataque = Ataque { anim: "Throw", vel: 2.2, desde: 0.66, hasta: 0.70, corte: 1.0, dano: 60.0, empuje: 10.0, avance: 0.0, efecto: Efecto::Proyectil { vel: 26.0, radio: 0.7 }, ..BASE };
+
+/// Golpe fuerte en el aire: el jugador cae en picado y sacude el suelo.
+pub static CAIDA: Ataque = CAIDA_BASE;
+const CAIDA_BASE: Ataque = Ataque {
+    anim: "2H_Melee_Attack_Chop",
+    vel: 1.5,
+    desde: 0.72,
+    hasta: 0.84,
+    corte: 1.15,
+    dano: 40.0,
+    alcance: 3.8,
+    arco: 180.0,
+    empuje: 10.0,
+    avance: 0.0,
+    efecto: Efecto::Onda,
+    firme: true,
+    ..BASE
+};
+
+/// La misma caída, con el puño por delante.
+static CAIDA_PUNO: Ataque = Ataque { anim: "Martillazo", vel: 1.2, desde: 0.42, hasta: 0.54, corte: 0.8, ..CAIDA_BASE };
+
+/// Golpe ligero al deslizarse: barre las piernas y levanta al enemigo.
+pub static BARRIDA: Ataque = Ataque { anim: "Barrida", vel: 1.1, desde: 0.14, hasta: 0.36, corte: 0.56, dano: 16.0, alcance: 2.5, arco: 180.0, empuje: 3.0, avance: 5.0, lanza: true, ..BASE };
+
+/// Golpes ligeros del luchador en el aire.
+static AEREOS: [Ataque; 2] = [
+    Ataque { anim: "Voladora", vel: 1.1, desde: 0.15, hasta: 0.32, corte: 0.46, dano: 20.0, alcance: 2.3, avance: 10.0, ..BASE },
+    Ataque { anim: "Giratoria", vel: 1.3, desde: 0.28, hasta: 0.44, corte: 0.62, dano: 24.0, alcance: 2.4, arco: 110.0, empuje: 7.0, avance: 5.0, ..BASE },
+];
 
 pub struct Ficha {
     pub nombre: &'static str,
@@ -132,12 +261,28 @@ impl Clase {
         matches!(self, Clase::Rey | Clase::Nigromante)
     }
 
+    /// Golpe fuerte en el aire.
+    pub fn caida(self) -> &'static Ataque {
+        if self == Clase::Luchador { &CAIDA_PUNO } else { &CAIDA }
+    }
+
+    /// Golpes ligeros en el aire.
+    pub fn aereos(self) -> &'static [Ataque] {
+        if self == Clase::Luchador { &AEREOS } else { self.ficha().ligeros }
+    }
+
+    /// Pelea sin armas.
+    pub fn a_puno(self) -> bool {
+        self == Clase::Luchador
+    }
+
     pub fn es_esqueleto(self) -> bool {
         self as u8 >= Clase::Esbirro as u8
     }
 
     pub fn ficha(self) -> &'static Ficha {
         match self {
+            Clase::Luchador => &LUCHADOR,
             Clase::Caballero => &CABALLERO,
             Clase::Barbaro => &BARBARO,
             Clase::Picaro => &PICARO,
@@ -153,6 +298,37 @@ impl Clase {
         }
     }
 }
+
+static LUCHADOR: Ficha = Ficha {
+    nombre: "Kael",
+    lema: "Le sobran las armas",
+    arma: "Puños y patadas",
+    modelo: "modelos/Kael.glb",
+    escala: 1.02,
+    radio: 0.5,
+    vida: 145.0,
+    velocidad: 6.2,
+    color: [1.0, 0.62, 0.12],
+    oculta: &["Knife_Offhand", "1H_Crossbow", "2H_Crossbow", "Knife", "Throwable", "Rogue_Cape"],
+    armas: &[],
+    filo: 0.2,
+    quieto: "Guardia",
+    ligeros: &[
+        Ataque { anim: "Jab", vel: 1.0, desde: 0.16, hasta: 0.24, corte: 0.38, dano: 18.0, alcance: 2.1, arco: 60.0, empuje: 3.0, avance: 6.0, ..BASE },
+        Ataque { anim: "Cruzado", vel: 1.0, desde: 0.19, hasta: 0.28, corte: 0.44, dano: 22.0, alcance: 2.1, arco: 60.0, avance: 7.0, ..BASE },
+        Ataque { anim: "Gancho", vel: 1.0, desde: 0.20, hasta: 0.30, corte: 0.48, dano: 24.0, alcance: 2.1, arco: 80.0, empuje: 5.0, avance: 6.0, ..BASE },
+        Ataque { anim: "Giratoria", vel: 1.1, desde: 0.29, hasta: 0.44, corte: 0.68, dano: 36.0, alcance: 2.5, arco: 100.0, empuje: 10.0, avance: 8.0, ..BASE },
+    ],
+    fuerte: Ataque { anim: "Ascendente", vel: 1.0, desde: 0.36, hasta: 0.48, corte: 0.74, dano: 34.0, alcance: 2.3, arco: 65.0, empuje: 12.0, avance: 9.0, firme: true, ..BASE },
+    especial: Ataque { anim: "Rafaga", vel: 1.0, desde: 0.36, hasta: 1.24, corte: 1.42, dano: 17.0, alcance: 2.5, arco: 75.0, empuje: 1.5, avance: 5.0, pasadas: 8, firme: true, ..BASE },
+    nombre_fuerte: "Gancho ascendente",
+    nombre_especial: "Ráfaga de puños",
+    aplomo: 0.0,
+    distancia: false,
+    habilidad: 0.8,
+    doble: false,
+    ritmo_x: 1.2,
+};
 
 static CABALLERO: Ficha = Ficha {
     nombre: "Sir Aldric",
@@ -389,15 +565,15 @@ static REY: Ficha = Ficha {
     nombre: "Vharos, Rey de los Huesos",
     lema: "",
     arma: "",
-    modelo: "modelos/Skeleton_Warrior.glb",
+    modelo: "modelos/Vharos.glb",
     escala: 1.95,
     radio: 1.05,
     vida: 1150.0,
     velocidad: 3.9,
     color: [1.0, 0.18, 0.08],
     oculta: &[],
-    armas: &[("handslot.r", "armas/Skeleton_Axe.gltf"), ("handslot.l", "armas/Skeleton_Shield_Large_A.gltf")],
-    filo: 1.1,
+    armas: &[("handslot.r", "armas/espadon_real.glb"), ("handslot.l", "armas/escudo_real.glb")],
+    filo: 1.6,
     quieto: "Idle_Combat",
     ligeros: &[
         Ataque { anim: "1H_Melee_Attack_Slice_Horizontal", vel: 0.5, desde: 0.20, hasta: 0.38, corte: 0.7, dano: 20.0, alcance: 4.3, arco: 90.0, empuje: 9.0, ..BASE },
@@ -454,6 +630,8 @@ static TAMBOR: Ficha = Ficha {
 
 static NIGROMANTE: Ficha = Ficha {
     nombre: "Morwen, el Nigromante",
+    modelo: "modelos/Morwen.glb",
+    armas: &[("handslot.r", "armas/guadana_almas.glb")],
     escala: 1.7,
     radio: 0.9,
     vida: 720.0,

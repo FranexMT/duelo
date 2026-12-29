@@ -58,7 +58,7 @@ pub fn pensar(
     let a_tiempo = !compas.activo() || (error.abs() < 0.05 && *toque != tiempo);
     // La música intensa trae ataques más seguidos y, en lo más fuerte, uno más a la vez.
     let prisa = if compas.activo() { 0.75 + 0.5 * compas.energia } else { 1.0 };
-    let turnos = TURNOS + (compas.activo() && compas.nivel() == 2) as usize + (partida.dificultad == Dificultad::Dificil) as usize;
+    let turnos = TURNOS + (compas.activo() && compas.nivel() == 2) as usize + (partida.dificultad == Dificultad::Dificil) as usize + partida.local as usize;
     let mut ocupados = vistas.iter().filter(|v| v.bando == Bando::Enemigo && v.atacando).count();
 
     for (yo, mut a, tf, ia) in &mut q {
@@ -75,7 +75,8 @@ pub fn pensar(
         else {
             continue;
         };
-        let f = a.clase.ficha();
+        // Los ataques son los del arma que lleve.
+        let (propia, f) = (a.clase.ficha(), a.estilo());
         let d = (v.pos - pos).with_y(0.0);
         let dist = d.length();
         let dir = d.normalize_or(Vec3::Z);
@@ -93,7 +94,7 @@ pub fn pensar(
         // Defensa: decide una vez por ataque, poco antes de que llegue.
         if v.atacando && dist < 5.0 && ia.visto != v.serie && v.t_golpe < 0.3 {
             ia.visto = v.serie;
-            if azar.prob(f.habilidad) {
+            if azar.prob(propia.habilidad) {
                 let escudo = matches!(a.clase, Clase::Guerrero | Clase::Caballero);
                 if escudo && azar.prob(0.7) {
                     ia.bloqueo = azar.rango(0.4, 0.9);
@@ -124,9 +125,9 @@ pub fn pensar(
             if a.t < dt * 1.5 {
                 ia.seguir = azar.prob(0.35 + f.habilidad * 0.6);
             }
-            let quedan = paso + 1 < f.ligeros.len() || (paso < 90 && compas.activo() && a.bando == Bando::Heroe);
+            let quedan = paso + 1 < f.ligeros.len() || (paso < 90 && compas.activo() && a.bando == Bando::Heroe && !a.local);
             // La acción se guarda un instante, así que puede pedirse antes de acabar el golpe.
-            let ritmo = compas.activo() && a.bando == Bando::Heroe;
+            let ritmo = compas.activo() && a.bando == Bando::Heroe && !a.local;
             let listo = if ritmo { a_tiempo && a.t > atq.desde } else { a.t > atq.hasta };
             if (ia.seguir || ritmo) && quedan && listo && dist < atq.alcance + 1.5 {
                 a.intencion.accion = Some(if ritmo && compas.cargas == CARGAS_MAX { Accion::Fuerte } else { Accion::Ligero });
@@ -144,13 +145,13 @@ pub fn pensar(
         let turno = a.bando == Bando::Heroe || ocupados < turnos || a.clase.es_jefe() || matches!(a.clase, Clase::Bomba | Clase::Tambor);
         let lado = dir.cross(Vec3::Y) * ia.lado;
         let mut mover = Vec3::ZERO;
-        if ia.espera <= 0.0 && turno && (a.bando == Bando::Enemigo || a_tiempo || dist > lejos) {
+        if ia.espera <= 0.0 && turno && (a.bando == Bando::Enemigo || a.local || a_tiempo || dist > lejos) {
             let salto = matches!(f.fuerte.efecto, Efecto::Onda) && f.fuerte.avance > 4.0;
             if dist <= lejos {
                 let dado = azar.unidad();
                 let accion = if a.energia >= COSTO_ESPECIAL && (a.clase == Clase::Rey || !a.clase.es_esqueleto()) && dado < 0.6 {
                     Accion::Especial
-                } else if compas.activo() && a.bando == Bando::Heroe {
+                } else if compas.activo() && a.bando == Bando::Heroe && !a.local {
                     if compas.cargas == CARGAS_MAX { Accion::Fuerte } else { Accion::Ligero }
                 } else if dado > 0.72 {
                     Accion::Fuerte
@@ -187,9 +188,9 @@ pub fn pensar(
             mover = lado * 0.5;
         }
         // Rodea las columnas en vez de empujar contra ellas.
-        for (x, z, r) in SALAS[partida.sala] {
+        for (x, z, r) in partida.obstaculos().iter().copied() {
             let o = Vec3::new(x - pos.x, 0.0, z - pos.z);
-            if o.length() < r + f.radio + 0.8 && mover.dot(o) > 0.0 {
+            if o.length() < r + propia.radio + 0.8 && mover.dot(o) > 0.0 {
                 let o = o.normalize();
                 let tangente = o.cross(Vec3::Y);
                 mover = tangente * if tangente.dot(dir) >= 0.0 { 1.0 } else { -1.0 } - o * 0.2;

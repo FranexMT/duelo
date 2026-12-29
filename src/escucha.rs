@@ -2,7 +2,6 @@
 //! Music en el navegador...) y mantiene `Compas` al día. Usa las herramientas de
 //! PulseAudio/PipeWire (`pactl`, `parec`) y `playerctl`; nada sale del equipo.
 
-use bevy::audio::AudioSinkPlayback;
 use bevy::prelude::*;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -13,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::compas::{Compas, Fuente};
 use crate::pulso::{Analizador, HZ, Pulso};
-use crate::sonido::{Musica, PPM_PROPIA};
+use crate::musica::PPM_PROPIA;
+use crate::registro::Opciones;
+use crate::sonido::{Intensidad, Reproductor};
 
 #[derive(Default)]
 struct Oido {
@@ -30,6 +31,8 @@ pub struct Escucha {
     oido: Arc<Mutex<Oido>>,
     grabador: Arc<Mutex<Option<Child>>>,
     fin: Arc<AtomicBool>,
+    /// Solo se escucha el equipo si el jugador lo pide en Opciones.
+    activa: Arc<AtomicBool>,
     pub cancion: String,
     /// Suena algo fuera del juego, aunque aún no tenga pulso claro.
     pub oyendo: bool,
@@ -89,16 +92,18 @@ impl Plugin for EscuchaPlugin {
         let oido = Arc::new(Mutex::new(Oido::default()));
         let grabador = Arc::new(Mutex::new(None));
         let fin = Arc::new(AtomicBool::new(false));
+        let activa = Arc::new(AtomicBool::new(false));
         // Las capturas usan la música propia, salvo que se pida oír con DUELO_OIDO.
         if std::env::var("DUELO_CAPTURA").is_err() || std::env::var("DUELO_OIDO").is_ok() {
-            let (o, g, f) = (oido.clone(), grabador.clone(), fin.clone());
-            std::thread::spawn(move || vigilar(o, g, f));
+            let (o, g, f, a) = (oido.clone(), grabador.clone(), fin.clone(), activa.clone());
+            std::thread::spawn(move || vigilar(o, g, f, a));
         }
         let ajuste = archivo_ajuste().and_then(|r| std::fs::read_to_string(r).ok()).and_then(|s| s.trim().parse().ok());
         app.insert_resource(Escucha {
             oido,
             grabador,
             fin,
+            activa,
             cancion: String::new(),
             oyendo: false,
             ajuste: ajuste.unwrap_or(0.0f32).clamp(-0.4, 0.4),
@@ -108,12 +113,12 @@ impl Plugin for EscuchaPlugin {
             toques: Vec::new(),
             t_toque: 0.0,
         })
-        .add_systems(PreUpdate, (mandos, marcar, tocar).chain().after(bevy::input::InputSystems));
+        .add_systems(PreUpdate, (mandos.run_if(not(in_state(crate::partida::Pantalla::Red))), marcar, tocar).chain().after(bevy::input::InputSystems));
     }
 }
 
 fn archivo_ajuste() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config/duelo3d/ajuste_audio"))
+    Some(crate::registro::carpeta()?.join("ajuste_audio"))
 }
 
 fn salida(orden: &str, args: &[&str]) -> Option<Vec<u8>> {
@@ -148,9 +153,17 @@ fn elegir_flujo(json: &[u8], propio: u32) -> Option<u64> {
 }
 
 /// Hilo que sigue al reproductor: cambia de flujo cuando empieza, para o cambia.
-fn vigilar(oido: Arc<Mutex<Oido>>, grabador: Arc<Mutex<Option<Child>>>, fin: Arc<AtomicBool>) {
+fn vigilar(oido: Arc<Mutex<Oido>>, grabador: Arc<Mutex<Option<Child>>>, fin: Arc<AtomicBool>, activa: Arc<AtomicBool>) {
     let mut actual = None;
     while !fin.load(Ordering::Relaxed) {
+        if !activa.load(Ordering::Relaxed) {
+            if actual.take().is_some() {
+                parar(&grabador);
+                *oido.lock().unwrap() = Oido::default();
+            }
+            sleep(Duration::from_millis(200));
+            continue;
+        }
         let flujo = salida("pactl", &["-f", "json", "list", "sink-inputs"]).and_then(|j| elegir_flujo(&j, std::process::id()));
         let acabo = grabador.lock().unwrap().as_mut().is_some_and(|h| h.try_wait().is_ok_and(|s| s.is_some()));
         if flujo != actual || acabo {
@@ -222,9 +235,10 @@ fn analizar(mut audio: impl Read, oido: Arc<Mutex<Oido>>) {
 }
 
 /// N siguiente, B anterior, P pausa; coma y punto ajustan la sincronía.
-fn mandos(teclas: Res<ButtonInput<KeyCode>>, real: Res<Time<Real>>, mut e: ResMut<Escucha>) {
+fn mandos(teclas: Res<ButtonInput<KeyCode>>, real: Res<Time<Real>>, o: Res<Opciones>, mut e: ResMut<Escucha>) {
+    e.activa.store(o.ajena, Ordering::Relaxed);
     for (tecla, orden) in [(KeyCode::KeyN, "next"), (KeyCode::KeyB, "previous"), (KeyCode::KeyP, "play-pause")] {
-        if teclas.just_pressed(tecla) {
+        if o.ajena && teclas.just_pressed(tecla) {
             std::thread::spawn(move || salida("playerctl", &[orden]));
         }
     }
@@ -286,13 +300,16 @@ fn marcar(
     time: Res<Time<Virtual>>,
     mut c: ResMut<Compas>,
     mut e: ResMut<Escucha>,
-    musica: Query<&AudioSink, With<Musica>>,
+    real: Res<Time<Real>>,
+    musica: Option<Res<Reproductor>>,
+    intensidad: Res<Intensidad>,
+    opciones: Res<Opciones>,
     mut captura: Local<Option<bool>>,
 ) {
     let ahora = Instant::now();
     let (pulso, energia, oyendo, cancion) = {
         let o = e.oido.lock().unwrap();
-        (o.pulso, o.energia, o.sonando.is_some_and(|t| ahora.duration_since(t).as_secs_f32() < 2.5), o.cancion.clone())
+        (o.pulso, o.energia, opciones.ajena && o.sonando.is_some_and(|t| ahora.duration_since(t).as_secs_f32() < 2.5), o.cancion.clone())
     };
     if e.oyendo != oyendo || e.cancion != cancion {
         // Las correcciones de pulso son de cada canción.
@@ -317,10 +334,11 @@ fn marcar(
             let t = if captura {
                 Some(time.elapsed_secs_f64())
             } else {
-                musica.single().ok().map(|s| s.position().as_secs_f64() - ajuste)
+                // Sin tarjeta de sonido el compás sigue, aunque no se oiga.
+                Some(musica.and_then(|m| m.0.segundos()).unwrap_or_else(|| real.elapsed_secs_f64()) - ajuste)
             };
             match t {
-                Some(t) => (Fuente::Propia, t / periodo as f64, periodo, 0.6),
+                Some(t) => (Fuente::Propia, t / periodo as f64, periodo, [0.3, 0.55, 0.85][intensidad.0]),
                 None => (Fuente::Nada, antes, periodo, 0.5),
             }
         }
@@ -329,8 +347,14 @@ fn marcar(
         // Los números de tiempo de otra fuente no son comparables.
         c.notas.clear();
         c.cambiar_origen(pos);
+        c.pos = pos;
     }
-    (c.fuente, c.pos, c.periodo, c.energia) = (fuente, pos, periodo, energia);
+    (c.fuente, c.periodo, c.energia) = (fuente, periodo, energia);
+    if captura {
+        c.pos = pos;
+    } else {
+        c.seguir(pos, real.delta_secs());
+    }
     // Si se corrigió el pulso a mano, los números del detector ya no sirven de guía.
     c.acento = match pulso {
         Some((p, _)) if fuente == Fuente::Externa && e.veces == 1.0 => p.primero - e.desfase.round() as i64,
@@ -350,7 +374,7 @@ mod pruebas {
         let (o, g, f) = (Arc::new(Mutex::new(Oido::default())), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
         let hilo = std::thread::spawn({
             let (o, g, f) = (o.clone(), g.clone(), f.clone());
-            move || vigilar(o, g, f)
+            move || vigilar(o, g, f, Arc::new(AtomicBool::new(true)))
         });
         let mut fiable = 0;
         for i in 1..=24 {

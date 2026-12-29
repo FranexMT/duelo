@@ -4,9 +4,10 @@ use bevy::prelude::*;
 
 use crate::actor::*;
 use crate::azar::Azar;
-use crate::compas::{Compas, juzgar};
+use crate::compas::{Compas, RANGOS, juzgar};
 use crate::datos::*;
 use crate::ia::{Ia, pensar};
+use crate::objetos::*;
 
 #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Pantalla {
@@ -17,6 +18,8 @@ pub enum Pantalla {
     Pausa,
     Opciones,
     Fin,
+    /// Crear una partida en red o unirse a una.
+    Red,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub enum Modo {
     Duelo,
     /// Lecciones paso a paso.
     Practica,
+    Mundo,
 }
 
 impl Modo {
@@ -66,7 +70,8 @@ impl Dificultad {
     }
 }
 
-/// Se elige una entre tres al limpiar cada oleada; son acumulables.
+/// Las ocho primeras se eligen entre oleadas y el resto, las reliquias, salen de
+/// los cofres. Todas son acumulables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mejora {
     Filo,
@@ -77,11 +82,53 @@ pub enum Mejora {
     Eco,
     Fuente,
     Acero,
+    Alas,
+    Fuego,
+    Trueno,
+    Hielo,
+    Cometa,
+    Tornado,
+    Escudo,
+    Fenix,
 }
 
 impl Mejora {
     pub const TODAS: [Mejora; 8] =
         [Mejora::Filo, Mejora::Corazon, Mejora::Vampiro, Mejora::Oido, Mejora::Viento, Mejora::Eco, Mejora::Fuente, Mejora::Acero];
+
+    pub const RELIQUIAS: [Mejora; 8] =
+        [Mejora::Alas, Mejora::Fuego, Mejora::Trueno, Mejora::Hielo, Mejora::Cometa, Mejora::Tornado, Mejora::Escudo, Mejora::Fenix];
+
+    pub fn reliquia(self) -> bool {
+        self as u8 >= Mejora::Alas as u8
+    }
+
+    /// Solo sirve con la racha de la música.
+    pub fn musical(self) -> bool {
+        matches!(self, Mejora::Vampiro | Mejora::Oido | Mejora::Eco)
+    }
+
+    /// Imagen en `assets/iconos`.
+    pub fn icono(self) -> &'static str {
+        match self {
+            Mejora::Filo => "filo",
+            Mejora::Corazon => "corazon",
+            Mejora::Vampiro => "vampiro",
+            Mejora::Oido => "oido",
+            Mejora::Viento => "viento",
+            Mejora::Eco => "eco",
+            Mejora::Fuente => "fuente",
+            Mejora::Acero => "acero",
+            Mejora::Alas => "alas",
+            Mejora::Fuego => "fuego",
+            Mejora::Trueno => "trueno",
+            Mejora::Hielo => "hielo",
+            Mejora::Cometa => "cometa",
+            Mejora::Tornado => "tornado",
+            Mejora::Escudo => "escudo",
+            Mejora::Fenix => "fenix",
+        }
+    }
 
     pub fn texto(self) -> (&'static str, &'static str) {
         match self {
@@ -93,6 +140,14 @@ impl Mejora {
             Mejora::Eco => ("Eco", "Estallidos un 40 % más fuertes"),
             Mejora::Fuente => ("Fuente", "Ganas un 30 % más de energía"),
             Mejora::Acero => ("Acero", "Esquivar y bloquear cansan menos"),
+            Mejora::Alas => ("Botas aladas", "Un salto más en el aire"),
+            Mejora::Fuego => ("Guantes de fuego", "Tus golpes queman"),
+            Mejora::Trueno => ("Anillo del trueno", "Cada cuarto golpe lanza rayos"),
+            Mejora::Hielo => ("Cristal helado", "Tus golpes frenan al enemigo"),
+            Mejora::Cometa => ("Capa cometa", "Deslizarte arrolla a quien atraviesas"),
+            Mejora::Tornado => ("Pluma cortante", "Cada voltereta corta a tu alrededor"),
+            Mejora::Escudo => ("Escudo lunar", "Para un golpe y se recarga solo"),
+            Mejora::Fenix => ("Pluma de fénix", "Te levanta una vez al caer"),
         }
     }
 
@@ -109,13 +164,39 @@ impl Mejora {
             Mejora::Eco => c.eco *= 1.4,
             Mejora::Fuente => a.energia_x += 0.3,
             Mejora::Acero => a.gasto_x *= 0.75,
+            Mejora::Alas => a.dones.alas += 1,
+            Mejora::Fuego => a.dones.fuego += 1,
+            Mejora::Trueno => a.dones.trueno += 1,
+            Mejora::Hielo => a.dones.hielo += 1,
+            Mejora::Cometa => a.dones.cometa += 1,
+            Mejora::Tornado => a.dones.tornado += 1,
+            Mejora::Escudo => a.dones.escudo += 1,
+            Mejora::Fenix => a.dones.fenix += 1,
         }
     }
 }
 
-/// El actor que maneja el jugador.
+/// El actor que maneja el jugador; con dos, el primero.
 #[derive(Component)]
+#[require(De)]
 pub struct Jugador;
+
+/// El actor del segundo jugador, sea rival o compañero.
+#[derive(Component)]
+#[require(De(1))]
+pub struct Segundo;
+
+/// A qué jugador pertenece un héroe, una cámara o una parte del marcador: 0 o 1.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct De(pub usize);
+
+/// Héroes manejados por personas y todos los demás.
+pub type Heroico = Or<(With<Jugador>, With<Segundo>)>;
+pub type Ajeno = (Without<Jugador>, Without<Segundo>);
+
+/// Segundos que hay que pasar junto al compañero caído para levantarlo, y desde dónde.
+pub const LEVANTAR: f32 = 2.5;
+pub const CERCA_LEVANTAR: f32 = 2.2;
 
 /// Todo lo que se borra al empezar o abandonar una partida.
 #[derive(Component)]
@@ -123,6 +204,14 @@ pub struct DePartida;
 
 #[derive(Resource)]
 pub struct Partida {
+    pub viaje: crate::mundo::Viaje,
+    /// Dos jugadores: cada uno con su mitad de la pantalla o, con `vista`, en su equipo.
+    pub local: bool,
+    /// Con `local`: juntos contra las oleadas en vez de uno contra otro.
+    pub juntos: bool,
+    /// En red, qué jugador es este equipo. El 0 creó la partida y lleva las reglas.
+    pub vista: Option<usize>,
+    pub empate: bool,
     pub modo: Modo,
     pub dificultad: Dificultad,
     pub heroe: Clase,
@@ -140,6 +229,13 @@ pub struct Partida {
     pub oferta: Option<[Mejora; 3]>,
     pub elige: Option<usize>,
     pub mejoras: Vec<Mejora>,
+    /// Lo mismo para el segundo jugador.
+    pub elige2: Option<usize>,
+    pub mejoras2: Vec<Mejora>,
+    /// Segundos que lleva el compañero levantando al caído.
+    pub auxilio: f32,
+    /// Última oleada que trajo cofre.
+    pub cofre_de: usize,
     pub tiempo: f32,
     pub bajas: u32,
     pub combo: u32,
@@ -155,9 +251,11 @@ pub struct Partida {
 impl Default for Partida {
     fn default() -> Self {
         Partida {
+            viaje: default(),
             modo: Modo::Cripta,
             dificultad: Dificultad::Normal,
             heroe: Clase::Caballero,
+            local: false, juntos: false, vista: None, empate: false,
             rival: Clase::Barbaro,
             oleada: 0,
             sala: 0,
@@ -167,6 +265,10 @@ impl Default for Partida {
             oferta: None,
             elige: None,
             mejoras: Vec::new(),
+            elige2: None,
+            mejoras2: Vec::new(),
+            auxilio: 0.0,
+            cofre_de: 0,
             tiempo: 0.0,
             bajas: 0,
             combo: 0,
@@ -180,16 +282,52 @@ impl Default for Partida {
 }
 
 impl Partida {
+    pub fn limite(&self) -> f32 {
+        if self.modo == Modo::Mundo { crate::mundo::LIMITE } else { ARENA }
+    }
+
+    pub fn obstaculos(&self) -> &[(f32, f32, f32)] {
+        if self.modo == Modo::Mundo { &self.viaje.obstaculos } else { &SALAS[self.sala] }
+    }
+
     pub fn reiniciar(&mut self) {
-        let Partida { modo, dificultad, heroe, rival, automatico, .. } = *self;
-        *self = Partida { modo, dificultad, heroe, rival, automatico, ..default() };
+        let Partida { modo, dificultad, heroe, rival, automatico, local, juntos, vista, .. } = *self;
+        *self = Partida { modo, dificultad, heroe, rival, automatico, local, juntos, vista, ..default() };
+    }
+
+    /// Uno contra otro.
+    pub fn versus(&self) -> bool {
+        self.local && !self.juntos
+    }
+
+    pub fn jugadores(&self) -> usize {
+        1 + self.local as usize
+    }
+
+    /// La pantalla está partida en dos.
+    pub fn mitades(&self) -> bool {
+        self.local && self.vista.is_none()
+    }
+
+    /// Jugadores que miran esta pantalla.
+    pub fn vistas(&self) -> std::ops::Range<usize> {
+        self.vista.map_or(0..self.jugadores(), |v| v..v + 1)
+    }
+
+    /// Las reglas las lleva el otro equipo; aquí solo se ve.
+    pub fn invitado(&self) -> bool {
+        self.vista == Some(1)
+    }
+
+    pub fn mejoras_de(&self, j: usize) -> &Vec<Mejora> {
+        if j == 0 { &self.mejoras } else { &self.mejoras2 }
     }
 
     pub fn total_oleadas(&self) -> usize {
         match self.modo {
             Modo::Cripta => OLEADAS.len(),
             Modo::Duelo => 1,
-            Modo::SinFin | Modo::Practica => usize::MAX,
+            Modo::SinFin | Modo::Practica | Modo::Mundo => usize::MAX,
         }
     }
 }
@@ -235,6 +373,32 @@ pub fn empezar(mut commands: Commands, viejos: Query<Entity, With<DePartida>>, m
     p.reiniciar();
     c.margen = p.dificultad.margen();
     let mut a = Actor::new(p.heroe, Bando::Heroe);
+    if p.local {
+        if !p.juntos {
+            p.oleada = 1;
+            p.en_pelea = true;
+        }
+        let bando = if p.juntos { Bando::Heroe } else { Bando::Enemigo };
+        for (mut actor, lado) in [(a, -1.0), (Actor::new(p.rival, bando), 1.0)] {
+            actor.local = true;
+            actor.duelo = p.versus();
+            let donde = if p.juntos {
+                actor.giro = std::f32::consts::PI;
+                // Sin racha musical, pegan como con una racha media.
+                actor.ritmo_x = RANGOS[2].2;
+                Vec3::new(1.5 * lado, 0.0, 7.0)
+            } else {
+                actor.giro = -lado * std::f32::consts::FRAC_PI_2;
+                Vec3::new(3.0 * lado, 0.0, 0.0)
+            };
+            let mut e = commands.spawn((actor, DePartida, Transform::from_translation(donde), Visibility::default()));
+            if lado < 0.0 { e.insert(Jugador); } else { e.insert(Segundo); }
+            if p.automatico {
+                e.insert(Ia::default());
+            }
+        }
+        return;
+    }
     a.giro = std::f32::consts::PI;
     let mut e = commands.spawn((a, Jugador, DePartida, Transform::from_xyz(0.0, 0.0, 7.0), Visibility::default()));
     if p.automatico {
@@ -250,6 +414,8 @@ struct Criadero<'a, 'w, 's, 'e> {
     dificultad: Dificultad,
     /// Vida (y algo de daño) extra por lo avanzado de la partida.
     dureza: f32,
+    /// Vida extra cuando pelean dos juntos: los jefes no vienen repetidos.
+    juntos: bool,
     hacia: Vec3,
 }
 
@@ -262,6 +428,9 @@ impl Criadero<'_, '_, '_, '_> {
             // El rival de duelo aguanta más y pega menos: la pelea dura y se puede leer.
             a.vida_max *= 3.0;
             a.dano_x *= 0.7;
+        }
+        if self.juntos {
+            a.vida_max *= if clase.es_jefe() { 1.8 } else { 1.15 };
         }
         a.vida = a.vida_max;
         // Termina de salir del suelo justo en un tiempo.
@@ -280,11 +449,13 @@ pub fn dirigir(
     mut p: ResMut<Partida>,
     mut azar: ResMut<Azar>,
     mut leer: ParamSet<(MessageReader<Suceso>, MessageWriter<Suceso>)>,
-    mut heroe: Query<(&mut Actor, &Transform), With<Jugador>>,
-    mut enemigos: Query<(&mut Actor, &Transform), Without<Jugador>>,
+    mut heroe: Query<(&mut Actor, &Transform, &De), Heroico>,
+    mut enemigos: Query<(&mut Actor, &Transform), Ajeno>,
 ) {
     let dt = time.delta_secs();
-    let Ok((mut h, tf)) = heroe.single_mut() else { return };
+    let mut heroes: Vec<_> = heroe.iter_mut().collect();
+    heroes.sort_by_key(|h| h.2.0);
+    let Some(tf) = heroes.iter().find(|h| h.0.vivo()).or(heroes.first()).map(|h| *h.1) else { return };
     p.tiempo += dt;
     p.t_combo -= dt;
     if p.t_combo <= 0.0 {
@@ -319,16 +490,17 @@ pub fn dirigir(
         ev: &mut ev,
         dificultad: p.dificultad,
         dureza: match p.modo {
-            Modo::Cripta => 1.0 + 0.05 * p.oleada.saturating_sub(1) as f32,
+            Modo::Cripta => 1.0 + 0.08 * p.oleada.saturating_sub(1) as f32,
             // Crece más deprisa que las mejoras: tarde o temprano se cae.
-            Modo::SinFin => 1.1f32.powi(p.oleada.saturating_sub(1) as i32),
+            Modo::SinFin => 1.18f32.powi(p.oleada.saturating_sub(1) as i32),
             _ => 1.0,
         },
+        juntos: p.juntos && p.local,
         hacia: tf.translation,
     };
     if let Some(pos) = invocar {
         for lado in [-1.0, 1.0] {
-            let donde = (pos + Vec3::new(3.5 * lado, 0.0, 1.5)).clamp(Vec3::splat(-13.0), Vec3::splat(13.0)).with_y(0.0);
+            let donde = (pos + Vec3::new(3.5 * lado, 0.0, 1.5)).clamp(Vec3::splat(2.6 - p.limite()), Vec3::splat(p.limite() - 2.6)).with_y(0.0);
             cria.crear(Esbirro, donde);
         }
     }
@@ -340,9 +512,65 @@ pub fn dirigir(
     if p.modo == Modo::Practica {
         return;
     }
-    if !h.vivo() {
+    if p.versus() {
+        if heroes.len() == 2 && heroes.iter().any(|h| !h.0.vivo()) {
+            p.t_final = Some(0.0);
+            p.victoria = heroes[0].0.vivo();
+            p.empate = !p.victoria && !heroes[1].0.vivo();
+            for h in heroes.iter_mut().filter(|h| h.0.vivo()) {
+                h.0.cambiar(Estado::Victoria);
+            }
+        }
+        return;
+    }
+    if heroes.iter().all(|h| !h.0.vivo()) {
         p.t_final = Some(0.0);
         return;
+    }
+    if p.modo == Modo::Mundo {
+        let pos = tf.translation.with_y(0.0);
+        let vivos = enemigos.iter().filter(|(a, _)| a.vivo()).count();
+        let h = &mut heroes[0].0;
+        match p.viaje.actualizar(pos, vivos, dt) {
+            crate::mundo::Evento::Guardia(i) => {
+                for (n, &clase) in crate::mundo::GUARDIAS[i].iter().enumerate() {
+                    let sitio = crate::mundo::SITIOS[i].1 + direccion(n as f32 * 2.1) * 3.0;
+                    cria.crear(clase, sitio);
+                }
+            }
+            crate::mundo::Evento::Sello(i) => {
+                let centro = crate::mundo::SITIOS[i].1;
+                h.vida = (h.vida + h.vida_max * 0.35).min(h.vida_max);
+                cria.ev.write(Suceso::Cura { pos });
+                cria.commands.spawn((Cofre::default(), DePartida, Transform::from_translation(centro), Visibility::default()));
+                cria.ev.write(Suceso::Cofre { pos: centro });
+            }
+            crate::mundo::Evento::Premio => {
+                h.vida_max += 35.0;
+                h.vida = h.vida_max;
+                cria.ev.write(Suceso::Cura { pos });
+            }
+            crate::mundo::Evento::Victoria => {
+                p.victoria = true;
+                p.t_final = Some(0.0);
+                h.cambiar(Estado::Victoria);
+            }
+            _ => {}
+        }
+        p.en_pelea = p.viaje.activo.is_some();
+        return;
+    }
+    // El compañero en pie levanta al caído si aguanta a su lado.
+    if let Some(i) = heroes.iter().position(|h| !h.0.vivo()) {
+        let ayuda = heroes.iter().any(|h| h.0.vivo() && h.1.translation.distance(heroes[i].1.translation) < CERCA_LEVANTAR);
+        p.auxilio = if ayuda { p.auxilio + dt } else { (p.auxilio - dt).max(0.0) };
+        if p.auxilio >= LEVANTAR {
+            heroes[i].0.levantar(0.4);
+            cria.ev.write(Suceso::Fenix { pos: heroes[i].1.translation });
+        }
+    }
+    if heroes.iter().all(|h| h.0.vivo()) {
+        p.auxilio = 0.0;
     }
     if !p.cola.is_empty() {
         p.cola.retain_mut(|(falta, clase, pos)| {
@@ -362,19 +590,29 @@ pub fn dirigir(
     if p.oleada >= p.total_oleadas() {
         p.victoria = true;
         p.t_final = Some(0.0);
-        h.cambiar(Estado::Victoria);
+        for h in heroes.iter_mut().filter(|h| h.0.vivo()) {
+            h.0.cambiar(Estado::Victoria);
+        }
         return;
     }
     if std::mem::take(&mut p.en_pelea) {
         p.espera = 3.0;
         if p.oleada > 0 {
             // Entre oleadas se recupera parte de la vida y se elige una mejora.
-            h.vida = (h.vida + h.vida_max * 0.4).min(h.vida_max);
-            cria.ev.write(Suceso::Cura { pos: tf.translation });
-            let mut todas = Mejora::TODAS;
+            for (h, tf, _) in &mut heroes {
+                if h.vivo() {
+                    h.vida = (h.vida + h.vida_max * 0.4).min(h.vida_max);
+                } else {
+                    h.levantar(0.5);
+                }
+                cria.ev.write(Suceso::Cura { pos: tf.translation });
+            }
+            // Las que mejoran la racha no sirven a dos: juegan sin ella.
+            let mut todas: Vec<_> = Mejora::TODAS.into_iter().filter(|m| !p.local || !m.musical()).collect();
+            let n = todas.len();
             for i in 0..3 {
-                let k = i + (azar.unidad() * (8 - i) as f32) as usize;
-                todas.swap(i, k.min(7));
+                let k = i + (azar.unidad() * (n - i) as f32) as usize;
+                todas.swap(i, k.min(n - 1));
             }
             p.oferta = Some([todas[0], todas[1], todas[2]]);
             // Tras cada jefe se pasa a la otra sala.
@@ -383,17 +621,23 @@ pub fn dirigir(
     }
     if let Some(oferta) = p.oferta {
         if p.automatico {
-            p.elige = Some(0);
+            (p.elige, p.elige2) = (Some(0), Some(0));
         }
-        let Some(n) = p.elige.take() else { return };
-        let m = oferta[n.min(2)];
-        p.mejoras.push(m);
+        // Con dos, se espera a que ambos hayan elegido.
+        if p.elige.is_none() || p.local && p.elige2.is_none() {
+            return;
+        }
+        let elegidas = [p.elige.take(), p.elige2.take()];
+        for (h, _, de) in &mut heroes {
+            let m = oferta[elegidas[de.0].unwrap_or(0).min(2)];
+            if de.0 == 0 { p.mejoras.push(m) } else { p.mejoras2.push(m) }
+            m.aplicar(h, &mut compas);
+        }
         p.oferta = None;
         p.espera = 1.5;
-        m.aplicar(&mut h, &mut compas);
         return;
     }
-    p.elige = None;
+    (p.elige, p.elige2) = (None, None);
     p.espera -= dt;
     if p.espera > 0.0 {
         return;
@@ -401,10 +645,15 @@ pub fn dirigir(
     if p.modo == Modo::Duelo {
         cria.crear(p.rival, Vec3::new(0.0, 0.0, -7.0));
     } else {
-        let lista = match p.modo {
+        let mut lista = match p.modo {
             Modo::SinFin => oleada_sin_fin(p.oleada, &mut azar),
             _ => OLEADAS[p.oleada].to_vec(),
         };
+        if p.local {
+            // Para dos, la mitad más de enemigos.
+            let extra: Vec<_> = lista.iter().copied().filter(|c| !c.es_jefe() && *c != Tambor).take(lista.len().div_ceil(2)).collect();
+            lista.extend(extra);
+        }
         // Con música salen de uno en uno, cada uno en su tiempo.
         let (primero, cada) = match compas.activo() {
             true => (compas.encajar(0.0), compas.periodo * if compas.periodo > 0.7 { 0.5 } else { 1.0 }),
@@ -434,16 +683,23 @@ impl Plugin for Reglas {
             .init_resource::<Compas>()
             .insert_resource(Azar::new(20261228))
             .add_message::<Dano>()
+            .add_message::<NotaAcertada>()
             .add_message::<Suceso>()
             .add_systems(
                 Update,
-                (pensar, juzgar, avanzar_actores, golpear, volar, aplicar_dano, separar, dirigir)
+                (pensar, juzgar.run_if(solitario), avanzar_actores, golpear, pisar.run_if(not(versus)), activar_dones, volar, aplicar_dano, separar, dirigir, poner_cofre.run_if(not(versus)), soltar, recoger)
                     .chain()
                     .in_set(Simulacion)
-                    .run_if(in_state(Pantalla::Juego)),
+                    .run_if(in_state(Pantalla::Juego))
+                    .run_if(not(crate::red::invitado)),
             );
     }
 }
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Simulacion;
+
+pub fn solitario(p: Res<Partida>) -> bool { !p.local }
+
+pub fn versus(p: Res<Partida>) -> bool { p.versus() }
+pub fn partida_en_dos(p: Res<Partida>) -> bool { p.mitades() }
