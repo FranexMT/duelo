@@ -16,7 +16,7 @@ pub const SITIOS: [(&str, Vec3); 4] = [
     ("Ermita", Vec3::new(8., 0., 49.)),
     ("Trono", Vec3::new(0., 0., -55.)),
 ];
-const ECOS: [Vec3; 3] = [
+pub(crate) const ECOS: [Vec3; 3] = [
     Vec3::new(-40., 0., 33.),
     Vec3::new(50., 0., 28.),
     Vec3::new(-26., 0., -49.),
@@ -170,6 +170,8 @@ fn construir(
     mut p: ResMut<Partida>,
     f: Res<Fuentes>,
     bosque: Res<Bosque>,
+    prado: Res<crate::prado::Prado>,
+    opciones: Res<crate::registro::Opciones>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     existente: Query<(), With<Valle>>,
@@ -187,23 +189,19 @@ fn construir(
         .id();
     let mut obs = Vec::new();
     commands.entity(valle).with_children(|r| {
-        let tierra = mats.add(StandardMaterial {
-            perceptual_roughness: 0.96,
-            reflectance: 0.12,
-            ..default()
-        });
         r.spawn((
             Mesh3d(meshes.add(bosque::llano())),
-            MeshMaterial3d(tierra.clone()),
+            MeshMaterial3d(prado.suelo.clone()),
             Transform::from_xyz(0., -0.02, 0.),
             NotShadowCaster,
         ));
         r.spawn((
             Mesh3d(meshes.add(bosque::colinas())),
-            MeshMaterial3d(tierra),
+            MeshMaterial3d(prado.suelo.clone()),
         ));
         altares(r, &bosque, &mut meshes, &mut mats, &mut obs);
         vegetacion(r, &bosque, &mut obs);
+        crate::prado::sembrar(r, &prado, &mut meshes, &obs, opciones.calidad == 3);
     });
     p.viaje.obstaculos = obs;
     crear_mapa(&mut commands, &f);
@@ -392,10 +390,8 @@ fn vegetacion(r: &mut ChildSpawnerCommands, bosque: &Bosque, obs: &mut Vec<(f32,
             _ => PINOS,
         };
         let tam = azar.rango(1.2, 1.9);
-        r.spawn((
-            bosque.pieza(una(&mut azar, grupo), zona),
-            puesta(pos, azar.rango(0., 6.), tam),
-        ));
+        let i = una(&mut azar, grupo);
+        bosque.arbol(r, i, zona, puesta(pos, azar.rango(0., 6.), tam));
     }
     for _ in 0..400 {
         let pos = Vec3::new(azar.rango(-69., 69.), 0., azar.rango(-69., 69.));
@@ -425,8 +421,8 @@ fn vegetacion(r: &mut ChildSpawnerCommands, bosque: &Bosque, obs: &mut Vec<(f32,
             continue;
         }
         obs.push((pos.x, pos.z, radio));
-        r.spawn((
-            bosque.pieza(una(&mut azar, grupo), zona),
+        let i = una(&mut azar, grupo);
+        bosque.arbol(r, i, zona, (
             puesta(pos, azar.rango(0., 6.), tam),
             // De los árboles tapa la copa; de las rocas, el cuerpo.
             Ocultable {

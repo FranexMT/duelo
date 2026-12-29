@@ -30,6 +30,7 @@ pub mod botin;
 pub mod objetos;
 pub mod partida;
 pub mod practica;
+pub mod prado;
 pub mod pulso;
 pub mod red;
 pub mod registro;

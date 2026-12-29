@@ -1,6 +1,6 @@
 //! Naturaleza del Valle del Eclipse: piezas de KayKit Forest, paletas de cada zona,
 //! terreno pintado y colinas del borde. Solo dibuja; las reglas están en `mundo`.
-use crate::{azar::Azar, mundo::*};
+use crate::{azar::Azar, mundo::*, prado::{Copa, Huecos}};
 use bevy::{
     asset::RenderAssetUsages,
     image::Image,
@@ -104,6 +104,8 @@ fn textura(zona: Zona) -> Image {
 pub struct Bosque {
     piezas: Vec<Handle<Mesh>>,
     materiales: [Handle<StandardMaterial>; 5],
+    /// El mismo aspecto, con huecos en la sombra.
+    copas: [Handle<Copa>; 5],
     /// Sillares de la cripta para las ruinas.
     pub pilar: Handle<Scene>,
     pub pilar_real: Handle<Scene>,
@@ -111,6 +113,15 @@ pub struct Bosque {
 }
 
 impl Bosque {
+    /// Un árbol: si tiene hojas, su sombra deja pasar la luz.
+    pub fn arbol(&self, r: &mut ChildSpawnerCommands, i: usize, zona: Zona, extra: impl Bundle) {
+        if i < SECOS.start {
+            r.spawn((Mesh3d(self.piezas[i].clone()), MeshMaterial3d(self.copas[zona as usize].clone()), extra));
+        } else {
+            r.spawn((self.pieza(i, zona), extra));
+        }
+    }
+
     pub fn pieza(&self, i: usize, zona: Zona) -> (Mesh3d, MeshMaterial3d<StandardMaterial>) {
         (Mesh3d(self.piezas[i].clone()), MeshMaterial3d(self.materiales[zona as usize].clone()))
     }
@@ -120,21 +131,23 @@ pub fn cargar(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut copas: ResMut<Assets<Copa>>,
     mut imagenes: ResMut<Assets<Image>>,
 ) {
     let escena = |n: &str| assets.load(GltfAssetLabel::Scene(0).from_asset(format!("cripta/{n}.glb")));
+    let corteza = ZONAS.map(|z| StandardMaterial {
+        base_color_texture: Some(imagenes.add(textura(z))),
+        perceptual_roughness: 0.92,
+        reflectance: 0.2,
+        ..default()
+    });
     commands.insert_resource(Bosque {
+        // Con recorte, la gráfica consulta el sombreador al dibujar la sombra.
+        copas: corteza.clone().map(|m| copas.add(Copa { base: StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), ..m }, extension: Huecos {} })),
         piezas: (0..PIEZAS)
             .map(|mesh| assets.load(GltfAssetLabel::Primitive { mesh, primitive: 0 }.from_asset("bosque/bosque.glb")))
             .collect(),
-        materiales: ZONAS.map(|z| {
-            mats.add(StandardMaterial {
-                base_color_texture: Some(imagenes.add(textura(z))),
-                perceptual_roughness: 0.92,
-                reflectance: 0.2,
-                ..default()
-            })
-        }),
+        materiales: corteza.map(|m| mats.add(m)),
         pilar: escena("pillar"),
         pilar_real: escena("pillar_decorated"),
         muros: ["wall_arched", "wall_archedwindow_gated", "wall_broken"].map(escena),
@@ -178,13 +191,22 @@ pub fn altura(x: f32, z: f32) -> f32 {
     ladera + sube * (ruido(x, z, 34.) * 34. + ruido(x + 90., z, 13.) * 9.)
 }
 
-fn tono(p: Vec3) -> Vec3 {
-    // Las fronteras entre zonas ondulan y se mezclan con el ruido.
+/// Qué parte de cada zona hay en un sitio; suman 1. Las fronteras ondulan y se funden.
+pub(crate) fn reparto(p: Vec3) -> [f32; 5] {
     let q = p + Vec3::new(ruido(p.x, p.z, 7.) - 0.5, 0., ruido(p.x + 50., p.z, 7.) - 0.5) * 13.;
-    let mut c = Vec3::ZERO;
+    let mut r = [0.; 5];
     for d in [Vec3::ZERO, Vec3::X * 4., Vec3::NEG_X * 4., Vec3::Z * 4., Vec3::NEG_Z * 4.] {
-        c += color(Zona::de(q + d).suelo()) / 5.;
+        r[Zona::de(q + d) as usize] += 0.2;
     }
+    r
+}
+
+pub(crate) fn tono(p: Vec3) -> Vec3 {
+    let zonas = reparto(p);
+    let mut c: Vec3 = ZONAS.iter().map(|&z| color(z.suelo()) * zonas[z as usize]).sum();
+    // Junto al Trono la ceniza se posa a manchas.
+    let ceniza = zonas[Zona::Trono as usize] * ((ruido(p.x + 9., p.z, 3.8) - 0.5) / 0.25).clamp(0., 1.);
+    c = c.lerp(Vec3::new(0.56, 0.53, 0.58), ceniza * 0.75);
     c *= 0.84 + 0.2 * ruido(p.x, p.z, 11.) + 0.12 * ruido(p.x, p.z, 2.6);
     let h = p.y;
     if h > 0. {
@@ -195,9 +217,13 @@ fn tono(p: Vec3) -> Vec3 {
     let tierra = Vec3::new(0.66, 0.50, 0.34) * (0.86 + 0.24 * ruido(p.x, p.z, 1.9));
     let borde = 1.75 + (ruido(p.x, p.z, 2.3) - 0.5) * 1.5;
     let camino = ((borde - al_camino(p)) / 0.7 + 0.5).clamp(0., 1.);
+    c.lerp(tierra, camino.max(plaza(p)))
+}
+
+/// Cuánta tierra pisada hay alrededor de los altares y del cruce.
+fn plaza(p: Vec3) -> f32 {
     let altar = SITIOS.iter().map(|s| p.distance(s.1)).fold(f32::MAX, f32::min).min(p.length() + 4.5);
-    let plaza = ((9.5 + (ruido(p.x, p.z, 3.4) - 0.5) * 5. - altar) / 3.).clamp(0., 1.) * 0.8;
-    c.lerp(tierra, camino.max(plaza))
+    ((9.5 + (ruido(p.x, p.z, 3.4) - 0.5) * 5. - altar) / 3.).clamp(0., 1.) * 0.8
 }
 
 fn malla(pos: Vec<Vec3>, normales: Vec<Vec3>, indices: Vec<u32>) -> Mesh {
@@ -208,7 +234,13 @@ fn malla(pos: Vec<Vec3>, normales: Vec<Vec3>, indices: Vec<u32>) -> Mesh {
             Color::srgb(c.x, c.y, c.z).to_linear().to_f32_array()
         })
         .collect();
+    // Para el sombreador del suelo: cuánto detalle lleva y cuánta tierra.
+    let uvs: Vec<[f32; 2]> = pos
+        .iter()
+        .map(|&p| if p.y > 0. { [0.; 2] } else { [1., plaza(p).max(((2.2 - al_camino(p)) / 0.9).clamp(0., 1.)).max(crate::prado::aridez(p))] })
+        .collect();
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normales)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colores)

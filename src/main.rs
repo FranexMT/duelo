@@ -42,7 +42,7 @@ fn main() {
             registro::RegistroPlugin,
             practica::PracticaPlugin,
             animacion::AnimacionPlugin,
-            (escenario::EscenarioPlugin, mundo::MundoPlugin, cielo::CieloPlugin),
+            (escenario::EscenarioPlugin, mundo::MundoPlugin, cielo::CieloPlugin, prado::PradoPlugin),
             camara::CamaraPlugin,
             lienzo::LienzoPlugin,
             entrada::EntradaPlugin,

@@ -201,7 +201,10 @@ fn igualar(mut c: ResMut<Cuadro>, mut como: ResMut<TimeUpdateStrategy>) {
     *como = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(c.paso(real)));
 }
 
-fn limitar(mut sigue: Local<Option<Instant>>) {
+fn limitar(mut sigue: Local<Option<Instant>>, mut libre: Local<Option<bool>>) {
+    if *libre.get_or_insert_with(|| std::env::var_os("DUELO_SIN_LIMITE").is_some()) {
+        return;
+    }
     let paso = Duration::from_secs_f64(1.0 / CUADROS_POR_SEGUNDO);
     let ahora = Instant::now();
     let meta = sigue.unwrap_or(ahora);

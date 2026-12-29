@@ -3,7 +3,8 @@
 use crate::{
     camara::Camara,
     escenario::Luna,
-    partida::{Modo, Partida},
+    interfaz::{Fuentes, letra},
+    partida::{Modo, Pantalla, Partida},
     registro::Opciones,
 };
 use bevy::{
@@ -16,6 +17,11 @@ use bevy::{
         ScreenSpaceAmbientOcclusionQualityLevel,
     },
     prelude::*,
+    render::{Render, RenderApp, RenderSystems, render_resource::PipelineCache},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 /// Hacia dónde está el sol: bajo y al noroeste, a un lado del camino al Trono.
@@ -26,7 +32,71 @@ pub struct CieloPlugin;
 
 impl Plugin for CieloPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (cambiar, adornar));
+        let cuenta = Compilando::default();
+        app.insert_resource(cuenta.clone()).add_systems(Update, (cambiar, adornar, telon));
+        if let Some(dibujo) = app.get_sub_app_mut(RenderApp) {
+            dibujo.insert_resource(cuenta).add_systems(Render, contar.in_set(RenderSystems::Cleanup));
+        }
+    }
+}
+
+/// Sombreadores que la gráfica aún está preparando; lo comparten el juego y el dibujo.
+#[derive(Resource, Clone, Default)]
+struct Compilando(Arc<AtomicUsize>);
+
+fn contar(cache: Res<PipelineCache>, c: Res<Compilando>) {
+    c.0.store(cache.waiting_pipelines().count(), Ordering::Relaxed);
+}
+
+/// Tapa la entrada al valle mientras se preparan: lo que falta se vería como un hueco azul.
+#[derive(Component, Default)]
+struct Telon {
+    t: f32,
+    /// Cuadros seguidos sin nada pendiente.
+    listos: u32,
+}
+
+fn telon(
+    mut commands: Commands,
+    p: Res<Partida>,
+    pantalla: Res<State<Pantalla>>,
+    f: Res<Fuentes>,
+    real: Res<Time<Real>>,
+    c: Res<Compilando>,
+    mut fuera: Local<bool>,
+    mut q: Query<(Entity, &mut Telon)>,
+) {
+    let exterior = p.modo == Modo::Mundo
+        && match pantalla.get() {
+            Pantalla::Juego => true,
+            // Volver de una pausa no es entrar otra vez.
+            Pantalla::Pausa | Pantalla::Opciones => *fuera,
+            _ => false,
+        };
+    if std::mem::replace(&mut *fuera, exterior) != exterior && exterior {
+        commands
+            .spawn((
+                Telon::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.024, 0.055, 0.077)),
+                GlobalZIndex(i32::MAX),
+            ))
+            .with_child(letra(&f.titulo, "Valle del Eclipse", 46., Color::srgb(1., 0.8, 0.4)));
+    }
+    for (e, mut telon) in &mut q {
+        telon.t += real.delta_secs();
+        telon.listos = if c.0.load(Ordering::Relaxed) == 0 { telon.listos + 1 } else { 0 };
+        // Los primeros cuadros aún no han pedido nada. Pase lo que pase, a los 8 s se abre.
+        if !exterior || telon.t > 0.4 && telon.listos > 8 || telon.t > 8. {
+            commands.entity(e).despawn();
+        }
     }
 }
 
@@ -105,5 +175,43 @@ fn adornar(
         });
     } else {
         cam.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+
+    #[test]
+    fn el_telon_sale_al_entrar_en_el_valle_y_no_al_quitar_la_pausa() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<Pantalla>()
+            .insert_resource(Partida { modo: Modo::Mundo, ..default() })
+            .insert_resource(Fuentes { titulo: default(), texto: default() })
+            .init_resource::<Compilando>()
+            .add_systems(Update, telon);
+        let mut ir = |a: Pantalla| {
+            app.world_mut().resource_mut::<NextState<Pantalla>>().set(a);
+            app.update();
+            let w = app.world_mut();
+            let hay = w.query::<&Telon>().iter(w).count();
+            // Se abre solo cuando no queda nada por preparar.
+            for mut t in w.query::<&mut Telon>().iter_mut(w) {
+                (t.t, t.listos) = (1., 20);
+            }
+            app.update();
+            let w = app.world_mut();
+            assert_eq!(w.query::<&Telon>().iter(w).count(), 0);
+            hay
+        };
+        assert_eq!(ir(Pantalla::Menu), 0);
+        assert_eq!(ir(Pantalla::Juego), 1);
+        for p in [Pantalla::Pausa, Pantalla::Opciones, Pantalla::Pausa, Pantalla::Juego] {
+            assert_eq!(ir(p), 0, "{p:?}");
+        }
+        assert_eq!(ir(Pantalla::Menu), 0);
+        assert_eq!(ir(Pantalla::Juego), 1);
     }
 }
