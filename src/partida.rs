@@ -198,6 +198,10 @@ pub type Ajeno = (Without<Jugador>, Without<Segundo>);
 pub const LEVANTAR: f32 = 2.5;
 pub const CERCA_LEVANTAR: f32 = 2.2;
 
+/// Rondas que hay que ganar en un duelo entre jugadores, y segundos entre una y otra.
+pub const RONDAS_GANAR: u8 = 2;
+pub const ENTRE_RONDAS: f32 = 2.6;
+
 /// Todo lo que se borra al empezar o abandonar una partida.
 #[derive(Component)]
 pub struct DePartida;
@@ -216,7 +220,12 @@ pub struct Partida {
     pub dificultad: Dificultad,
     pub heroe: Clase,
     pub rival: Clase,
+    /// En un duelo entre jugadores, el número de la ronda.
     pub oleada: usize,
+    /// Rondas ganadas por cada jugador.
+    pub rondas: [u8; 2],
+    /// Segundos desde que acabó la ronda, hasta que empieza la siguiente.
+    pub entre: Option<f32>,
     /// Distribución de columnas y luces en uso.
     pub sala: usize,
     /// Cuenta atrás hasta la siguiente oleada.
@@ -258,6 +267,8 @@ impl Default for Partida {
             local: false, juntos: false, vista: None, empate: false,
             rival: Clase::Barbaro,
             oleada: 0,
+            rondas: [0; 2],
+            entre: None,
             sala: 0,
             espera: 2.0,
             cola: Vec::new(),
@@ -380,16 +391,14 @@ pub fn empezar(mut commands: Commands, viejos: Query<Entity, With<DePartida>>, m
         }
         let bando = if p.juntos { Bando::Heroe } else { Bando::Enemigo };
         for (mut actor, lado) in [(a, -1.0), (Actor::new(p.rival, bando), 1.0)] {
-            actor.local = true;
-            actor.duelo = p.versus();
             let donde = if p.juntos {
+                actor.local = true;
                 actor.giro = std::f32::consts::PI;
                 // Sin racha musical, pegan como con una racha media.
                 actor.ritmo_x = RANGOS[2].2;
                 Vec3::new(1.5 * lado, 0.0, 7.0)
             } else {
-                actor.giro = -lado * std::f32::consts::FRAC_PI_2;
-                Vec3::new(3.0 * lado, 0.0, 0.0)
+                encarar(&mut actor, lado)
             };
             let mut e = commands.spawn((actor, DePartida, Transform::from_translation(donde), Visibility::default()));
             if lado < 0.0 { e.insert(Jugador); } else { e.insert(Segundo); }
@@ -403,6 +412,67 @@ pub fn empezar(mut commands: Commands, viejos: Query<Entity, With<DePartida>>, m
     let mut e = commands.spawn((a, Jugador, DePartida, Transform::from_xyz(0.0, 0.0, 7.0), Visibility::default()));
     if p.automatico {
         e.insert(Ia::default());
+    }
+}
+
+/// Prepara a un luchador de un duelo entre jugadores y dice dónde empieza.
+fn encarar(a: &mut Actor, lado: f32) -> Vec3 {
+    (a.local, a.duelo) = (true, true);
+    a.giro = -lado * std::f32::consts::FRAC_PI_2;
+    Vec3::new(3.0 * lado, 0.0, 0.0)
+}
+
+/// Rondas de un duelo entre jugadores: apunta quién gana cada una y prepara la siguiente.
+fn arbitrar(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut p: ResMut<Partida>,
+    mut heroes: Query<(&mut Actor, &mut Transform, &De), Heroico>,
+    vuelan: Query<Entity, Or<(With<Proyectil>, With<Meteoro>)>>,
+) {
+    if p.t_final.is_some() {
+        return;
+    }
+    if let Some(t) = &mut p.entre {
+        *t += time.delta_secs();
+        if *t < ENTRE_RONDAS {
+            return;
+        }
+        p.entre = None;
+        p.oleada += 1;
+        for e in &vuelan {
+            commands.entity(e).despawn();
+        }
+        for (mut a, mut tf, de) in &mut heroes {
+            let mut nuevo = Actor::new(a.clase, a.bando);
+            // La animación se reinicia al ver un número distinto.
+            nuevo.serie = a.serie.wrapping_add(1);
+            tf.translation = encarar(&mut nuevo, [-1.0, 1.0][de.0]);
+            tf.rotation = Quat::from_rotation_y(nuevo.giro);
+            *a = nuevo;
+        }
+        return;
+    }
+    if heroes.iter().len() < 2 || heroes.iter().all(|h| h.0.vivo()) {
+        return;
+    }
+    // Si caen a la vez, la ronda cuenta para los dos: así el duelo siempre termina.
+    let doble = heroes.iter().all(|h| !h.0.vivo());
+    for (mut a, _, de) in &mut heroes {
+        if doble || a.vivo() {
+            p.rondas[de.0] += 1;
+        }
+        if a.vivo() {
+            a.quema = (0.0, 0.0);
+            a.cambiar(Estado::Victoria);
+        }
+    }
+    let gana = p.rondas.map(|r| r >= RONDAS_GANAR);
+    if gana.contains(&true) {
+        (p.victoria, p.empate) = (gana == [true, false], gana == [true, true]);
+        p.t_final = Some(0.0);
+    } else {
+        p.entre = Some(0.0);
     }
 }
 
@@ -513,14 +583,6 @@ pub fn dirigir(
         return;
     }
     if p.versus() {
-        if heroes.len() == 2 && heroes.iter().any(|h| !h.0.vivo()) {
-            p.t_final = Some(0.0);
-            p.victoria = heroes[0].0.vivo();
-            p.empate = !p.victoria && !heroes[1].0.vivo();
-            for h in heroes.iter_mut().filter(|h| h.0.vivo()) {
-                h.0.cambiar(Estado::Victoria);
-            }
-        }
         return;
     }
     if heroes.iter().all(|h| !h.0.vivo()) {
@@ -687,7 +749,7 @@ impl Plugin for Reglas {
             .add_message::<Suceso>()
             .add_systems(
                 Update,
-                (pensar, juzgar.run_if(solitario), avanzar_actores, golpear, pisar.run_if(not(versus)), activar_dones, volar, aplicar_dano, separar, dirigir, poner_cofre.run_if(not(versus)), soltar, recoger)
+                (pensar, juzgar.run_if(solitario), avanzar_actores, golpear, pisar.run_if(not(versus)), activar_dones, volar, aplicar_dano, separar, dirigir, arbitrar.run_if(versus), poner_cofre.run_if(not(versus)), soltar, recoger)
                     .chain()
                     .in_set(Simulacion)
                     .run_if(in_state(Pantalla::Juego))

@@ -10,7 +10,8 @@ Tras probar el multijugador, el siguiente hito será una partida corta y repetib
 
 - Probar primero dos personajes iguales y luego puños contra magia. Intercambiar lados y comprobar el bloqueo, los especiales, las esquivas y la revancha. Comprobar teclas simultáneas en el teclado físico.
 - Validar ambas cámaras en esquinas y saltos. Revisar que las etiquetas J1/J2 distinguen a dos personajes idénticos.
-- Siguiente iteración propuesta tras la prueba local: marcador por rondas. Para recuperar el combate rítmico, separar rachas, cargas, aciertos y remates por jugador sobre un reloj musical común.
+- Implementado el marcador por rondas: al mejor de tres, también en red y en la web. Si caen los dos a la vez, la ronda cuenta para ambos.
+- Siguiente iteración propuesta. Para recuperar el combate rítmico, separar rachas, cargas, aciertos y remates por jugador sobre un reloj musical común.
 - Probar en dos equipos los modos de duelo y oleadas ya disponibles en red.
 
 ## 1. Hacer que cada acierto cuente · P0 · esfuerzo medio

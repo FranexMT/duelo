@@ -25,7 +25,7 @@ pub const PUERTO: u16 = 47800;
 const PUERTO_ANUNCIO: u16 = 47801;
 const ANUNCIO: &[u8] = b"duelo3d";
 /// Cambiar al tocar el formato de los mensajes.
-const PROTOCOLO: u64 = 1;
+const PROTOCOLO: u64 = 2;
 const MENSAJE_MAX: usize = 64 * 1024;
 /// Sin noticias durante este tiempo, se da por perdido al otro.
 const SILENCIO: Duration = Duration::from_secs(10);
@@ -267,7 +267,7 @@ campos! {
     Intencion { mover, accion, bloquear, para, corta_salto, mirar, apuntar }
     Trato { juntos, dificultad, anfitrion }
     Foto { t, pausado, partida, actores, cosas, sucesos }
-    FotoPartida { oleada, sala, quedan, oferta, elige, elige2, mejoras, mejoras2, auxilio, tiempo, bajas, victoria, empate, t_final }
+    FotoPartida { oleada, rondas, entre, sala, quedan, oferta, elige, elige2, mejoras, mejoras2, auxilio, tiempo, bajas, victoria, empate, t_final }
     FotoActor {
         id, de, clase, bando, pos, giro, vida, vida_max, energia, aguante, estado, t, serie, vel, tempo, alto, vy, saltos, planta,
         pirueta, salvo, dones, t_escudo, furia, arma, contra, quema, frio,
@@ -398,6 +398,8 @@ struct Foto {
 
 struct FotoPartida {
     oleada: usize,
+    rondas: [u8; 2],
+    entre: Option<f32>,
     sala: usize,
     quedan: usize,
     oferta: Option<[Mejora; 3]>,
@@ -956,6 +958,8 @@ fn emitir(
         pausado: matches!(pantalla.get(), Pantalla::Pausa | Pantalla::Opciones),
         partida: FotoPartida {
             oleada: p.oleada,
+            rondas: p.rondas,
+            entre: p.entre,
             sala: p.sala,
             quedan: p.cola.len(),
             oferta: p.oferta,
@@ -1108,6 +1112,7 @@ fn recibir(
     let mia = p.elige2.filter(|_| x.oferta.is_some());
     (p.oleada, p.sala, p.oferta, p.elige, p.elige2) = (x.oleada, x.sala, x.oferta, x.elige, x.elige2.or(mia));
     (p.mejoras, p.mejoras2, p.auxilio, p.tiempo, p.bajas) = (x.mejoras, x.mejoras2, x.auxilio, x.tiempo, x.bajas);
+    (p.rondas, p.entre) = (x.rondas, x.entre);
     (p.victoria, p.empate, p.t_final) = (x.victoria, x.empate, x.t_final);
     p.cola = vec![(0.0, Clase::Esbirro, Vec3::ZERO); x.quedan.min(64)];
 

@@ -106,6 +106,25 @@ fn el_invitado_mueve_y_golpea_en_la_partida_del_otro() {
 }
 
 #[test]
+fn el_invitado_ve_las_rondas_y_sigue_peleando() {
+    let mut par = conectar(false);
+    par.empezar();
+    let (e, ..) = heroe(&mut par.a, 0);
+    let mut a = par.a.world_mut().get_mut::<Actor>(e).unwrap();
+    a.vida = 0.0;
+    a.cambiar(Estado::Muerto);
+    par.hasta("la ronda ganada", |_, b| {
+        let p = b.world().resource::<Partida>();
+        p.rondas == [0, 1] && p.entre.is_some()
+    });
+    par.hasta("la segunda ronda", |_, b| b.world().resource::<Partida>().oleada == 2);
+    par.hasta("los dos en pie en su sitio", |_, b| {
+        let (x, y) = (heroe(b, 0), heroe(b, 1));
+        x.2 > 0.0 && y.2 > 0.0 && (x.1.x + 3.0).abs() < 0.1 && (y.1.x - 3.0).abs() < 0.1
+    });
+}
+
+#[test]
 fn el_invitado_ve_lo_mismo_elige_y_puede_repetir() {
     let mut par = conectar(true);
     par.empezar();

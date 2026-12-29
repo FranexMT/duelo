@@ -157,7 +157,7 @@ fn dirigir_captura(
     if let Some(teclas) = g.teclas {
         let dos = std::ptr::eq(teclas, TECLAS_DOS);
         if std::ptr::eq(teclas, TECLAS_WEB) && c == 575 && p.versus() {
-            if let Some(mut rival) = heroe.iter_mut().find(|a| a.bando == crate::actor::Bando::Enemigo) { rival.vida = 0.; rival.cambiar(crate::actor::Estado::Muerto); }
+            if let Some(mut rival) = heroe.iter_mut().find(|a| a.bando == crate::actor::Bando::Enemigo) { p.rondas[0] = RONDAS_GANAR - 1; rival.vida = 0.; rival.cambiar(crate::actor::Estado::Muerto); }
         }
         if FOTOS.contains(&c) && !dos || dos && c.is_multiple_of(40) {
             let ruta = format!("{}/teclas_{c:04}.png", g.carpeta);

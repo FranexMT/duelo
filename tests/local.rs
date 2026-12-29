@@ -20,26 +20,63 @@ fn duelo() -> App {
 fn ambos_pueden_ganar_y_repetir_sin_ia() {
     for (tecla, gana_j1) in [(KeyCode::KeyE, true), (KeyCode::KeyJ, false)] {
         let mut app = duelo();
-        let w = app.world_mut();
-        assert_eq!(w.query::<&Ia>().iter(w).count(), 0);
-        for (mut a, mut t) in w.query::<(&mut Actor, &mut Transform)>().iter_mut(w) {
-            assert_eq!(a.vida, a.clase.ficha().vida);
-            assert_eq!(a.dano_x, 1.0);
-            t.translation.x *= 0.3;
-            a.vida = 1.0;
+        for ronda in 1..=RONDAS_GANAR {
+            let w = app.world_mut();
+            assert_eq!(w.resource::<Partida>().oleada, ronda as usize);
+            assert_eq!(w.query::<&Ia>().iter(w).count(), 0);
+            for (mut a, mut t, de) in w.query::<(&mut Actor, &mut Transform, &De)>().iter_mut(w) {
+                // Cada ronda empieza de cero, y cada uno en su sitio.
+                assert!(a.vivo() && a.duelo && a.local);
+                assert_eq!((a.vida, a.dano_x), (a.clase.ficha().vida, 1.0));
+                assert_eq!(t.translation, Vec3::X * [-3.0, 3.0][de.0]);
+                t.translation.x *= 0.3;
+                a.vida = 1.0;
+            }
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(tecla);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            for _ in 0..70 { app.update(); }
+            let p = app.world().resource::<Partida>();
+            assert_eq!(p.rondas, if gana_j1 { [ronda, 0] } else { [0, ronda] });
+            assert_eq!((p.t_final.is_some(), p.entre.is_some()), (ronda == RONDAS_GANAR, ronda < RONDAS_GANAR));
+            while app.world().resource::<Partida>().entre.is_some() { app.update(); }
         }
-        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(tecla);
-        app.update();
-        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
-        for _ in 0..70 { app.update(); }
         let p = app.world().resource::<Partida>();
-        assert!(p.t_final.is_some() && !p.empate);
+        assert!(!p.empate);
         assert_eq!(p.victoria, gana_j1);
         let w = app.world_mut();
         w.run_system_cached(empezar).unwrap();
-        assert!(w.resource::<Partida>().local && w.resource::<Partida>().t_final.is_none());
+        let p = w.resource::<Partida>();
+        assert!(p.local && p.t_final.is_none() && p.rondas == [0, 0]);
         assert_eq!(w.query::<&Actor>().iter(w).filter(|a| a.vivo()).count(), 2);
     }
+}
+
+#[test]
+fn si_caen_los_dos_la_ronda_cuenta_para_ambos_y_no_queda_nada_en_el_aire() {
+    let mut app = duelo();
+    let tumbar = |app: &mut App| {
+        for j in [0, 1] {
+            let mut a = heroe(app, j);
+            a.vida = 0.0;
+            a.cambiar(Estado::Muerto);
+        }
+        app.update();
+    };
+    tumbar(&mut app);
+    let p = app.world().resource::<Partida>();
+    assert_eq!((p.rondas, p.t_final), ([1, 1], None));
+    app.world_mut().spawn((
+        Meteoro { nota: None, bando: Bando::Enemigo, dueno: Entity::PLACEHOLDER, t: 0.0, dura: 99.0, radio: 1.0, dano: 1.0, empuje: 0.0, color: [1.0; 3] },
+        Transform::default(),
+    ));
+    while app.world().resource::<Partida>().entre.is_some() { app.update(); }
+    let w = app.world_mut();
+    assert_eq!(w.query::<&Meteoro>().iter(w).count(), 0);
+    assert!([0, 1].iter().all(|j| heroe(&mut app, *j).vivo()));
+    tumbar(&mut app);
+    let p = app.world().resource::<Partida>();
+    assert!(p.t_final.is_some() && p.empate && !p.victoria);
 }
 
 #[test]

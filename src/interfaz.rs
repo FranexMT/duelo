@@ -477,7 +477,7 @@ fn pantalla_fin(web: Option<Res<crate::navegador::Sala>>, mut commands: Commands
         let titulo = if let (Some(v), false) = (p.vista, p.empate) {
             if p.victoria == (v == 0) { "Has ganado" } else { "Has perdido" }
         } else if p.empate { "Empate" } else if p.victoria { "Gana J1" } else { "Gana J2" };
-        panel(&mut commands, &f, Pantalla::Fin, titulo, ORO, con_espera(&p, vec![format!("{} contra {}", p.heroe.ficha().nombre, p.rival.ficha().nombre)]), opciones_fin(&p, "Revancha"));
+        panel(&mut commands, &f, Pantalla::Fin, titulo, ORO, con_espera(&p, vec![format!("{}  {} – {}  {}", p.heroe.ficha().nombre, p.rondas[0], p.rondas[1], p.rival.ficha().nombre)]), opciones_fin(&p, "Revancha"));
         return;
     }
     let (t, c) = if p.victoria { ("Victoria", ORO) } else { ("Has caído", ROJO) };
@@ -898,6 +898,7 @@ fn avisos(
     let vivos = otros.iter().filter(|a| a.vivo()).count();
     let s = match p.modo {
         Modo::Mundo => String::new(),
+        _ if p.versus() => format!("Ronda {}\nJ1  {} – {}  J2", p.oleada, p.rondas[0], p.rondas[1]),
         Modo::Duelo | Modo::Practica => String::new(),
         _ if p.oleada == 0 => "Prepárate".into(),
         _ if p.local => format!("Oleada {} de {}    Quedan {}", p.oleada, p.total_oleadas(), vivos + p.cola.len()),
@@ -930,8 +931,8 @@ fn anunciar(
     real: Res<Time<Real>>,
     p: Res<Partida>,
     mut sucesos: MessageReader<Suceso>,
-    mut previo: Local<(usize, bool)>,
-    heroes: Query<(&Transform, &De), With<Actor>>,
+    mut previo: Local<(usize, bool, bool)>,
+    heroes: Query<(&Transform, &De, &Actor)>,
     mut q: Query<(&mut Text, &mut TextColor, &mut Aviso, &De)>,
 ) {
     // Con `donde`, solo se entera el jugador más cercano: a quien le pasa.
@@ -957,10 +958,18 @@ fn anunciar(
         }
     }
     let mut decir = |s: &str, c, dura| decir_a(None, s, c, dura);
-    let ahora = (p.oleada, p.t_final.is_some());
+    let ahora = (p.oleada, p.t_final.is_some(), p.entre.is_some());
     if ahora != *previo {
         *previo = ahora;
         match (p.t_final.is_some(), p.modo) {
+            (false, _) if p.versus() && p.entre.is_some() => match heroes.iter().find(|h| h.2.vivo()).map(|h| h.1.0) {
+                Some(j) => decir(&format!("Ronda para J{}", j + 1), COLOR_JUGADOR[j], ENTRE_RONDAS - 0.4),
+                None => decir("Han caído los dos", HUESO, ENTRE_RONDAS - 0.4),
+            },
+            (false, _) if p.versus() && p.oleada > 1 => {
+                let ultima = p.rondas.iter().all(|r| r + 1 >= RONDAS_GANAR);
+                decir(&if ultima { "¡Ronda final!".into() } else { format!("Ronda {}", p.oleada) }, HUESO, 1.8);
+            }
             (true, Modo::Mundo) if p.victoria => decir("El valle es libre", ORO, 3.0),
             (true, Modo::Cripta) if p.victoria => decir("La cripta calla", ORO, 3.0),
             (true, _) if p.local => {}

@@ -40,7 +40,8 @@ El formato está en `src/red.rs`; `PROTOCOLO` se cambia al tocarlo.
 La pantalla se parte en dos: cada jugador tiene su cámara, su marcador y sus objetos.
 En el menú (o con `cargo run --release -- --local`) hay dos modos:
 
-- **Dos jugadores: duelo**: uno contra otro. Se encaran solos y al acabar hay revancha.
+- **Dos jugadores: duelo**: uno contra otro. Se encaran solos. Gana quien se lleva dos
+  rondas; en cada una se empieza con la vida llena, y al acabar hay revancha.
 - **Dos jugadores: oleadas**: juntos contra la cripta. Salen más enemigos y los jefes aguantan
   más. No hay fuego amigo, cada uno elige su mejora y de los cofres sale una reliquia por
   jugador. Si uno cae, el otro lo levanta quedándose a su lado; también vuelve al acabar la
