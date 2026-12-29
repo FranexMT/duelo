@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use crate::actor::*;
 use crate::azar::Azar;
-use crate::compas::{Compas, RANGOS, juzgar};
+use crate::compas::{Compas, Oido, RANGOS, afinar, juzgar, juzgar_duelo};
 use crate::datos::*;
 use crate::ia::{Ia, pensar};
 use crate::objetos::*;
@@ -402,6 +402,9 @@ pub fn empezar(mut commands: Commands, viejos: Query<Entity, With<DePartida>>, m
             };
             let mut e = commands.spawn((actor, DePartida, Transform::from_translation(donde), Visibility::default()));
             if lado < 0.0 { e.insert(Jugador); } else { e.insert(Segundo); }
+            if p.versus() {
+                e.insert(Oido::nuevo((lado > 0.0) as usize));
+            }
             if p.automatico {
                 e.insert(Ia::default());
             }
@@ -428,6 +431,7 @@ fn arbitrar(
     mut commands: Commands,
     mut p: ResMut<Partida>,
     mut heroes: Query<(&mut Actor, &mut Transform, &De), Heroico>,
+    mut oidos: Query<&mut Oido>,
     vuelan: Query<Entity, Or<(With<Proyectil>, With<Meteoro>)>>,
 ) {
     if p.t_final.is_some() {
@@ -442,6 +446,9 @@ fn arbitrar(
         p.oleada += 1;
         for e in &vuelan {
             commands.entity(e).despawn();
+        }
+        for mut o in &mut oidos {
+            o.c.reiniciar();
         }
         for (mut a, mut tf, de) in &mut heroes {
             let mut nuevo = Actor::new(a.clase, a.bando);
@@ -749,12 +756,13 @@ impl Plugin for Reglas {
             .add_message::<Suceso>()
             .add_systems(
                 Update,
-                (pensar, juzgar.run_if(solitario), avanzar_actores, golpear, pisar.run_if(not(versus)), activar_dones, volar, aplicar_dano, separar, dirigir, arbitrar.run_if(versus), poner_cofre.run_if(not(versus)), soltar, recoger)
+                (pensar, juzgar.run_if(solitario), juzgar_duelo.run_if(versus), avanzar_actores, golpear, pisar.run_if(not(versus)), activar_dones, volar, aplicar_dano, separar, dirigir, arbitrar.run_if(versus), poner_cofre.run_if(not(versus)), soltar, recoger)
                     .chain()
                     .in_set(Simulacion)
                     .run_if(in_state(Pantalla::Juego))
                     .run_if(not(crate::red::invitado)),
-            );
+            )
+            .add_systems(Update, afinar.before(Simulacion).run_if(in_state(Pantalla::Juego)).run_if(versus));
     }
 }
 

@@ -35,6 +35,8 @@ struct Datos {
     canal: u64,
     visto: u64,
     audio: Vec<u8>,
+    /// Cuadro y posición de la música cuando se dibujó.
+    relojes: std::collections::VecDeque<(u64, f64)>,
 }
 impl Datos {
     fn reciente(&self, ms: u64) -> bool {
@@ -127,7 +129,7 @@ impl Plugin for NavegadorPlugin {
             .insert_resource(Enlace(url))
             .init_resource::<Mando>()
             .add_systems(OnEnter(Pantalla::Menu), qr)
-            .add_systems(PreUpdate, leer)
+            .add_systems(PreUpdate, (leer, retrasar).chain())
             .add_systems(Last, capturar);
     }
 }
@@ -281,6 +283,19 @@ fn leer(s: Res<Sala>, mut m: ResMut<Mando>) {
         }
     }
 }
+/// J2 pulsa sobre un cuadro que ya pasó: se le juzga por el que tenía delante.
+fn retrasar(s: Res<Sala>, m: Res<Mando>, c: Res<crate::compas::Compas>, mut q: Query<(&mut crate::compas::Oido, &crate::partida::De)>) {
+    let mut d = s.0.lock().unwrap();
+    while d.relojes.len() > 1 && d.relojes[1].0 <= d.visto {
+        d.relojes.pop_front();
+    }
+    let visto = d.relojes.front().filter(|r| m.1 && r.0 <= d.visto).map(|r| r.1);
+    // Más de medio segundo es un corte, no el retraso normal del video.
+    let tope = (0.5 / c.periodo) as f64;
+    for (mut o, de) in &mut q {
+        o.retraso = visto.filter(|_| de.0 == 1).map_or(0.0, |v| (c.pos - v).clamp(0.0, tope));
+    }
+}
 #[derive(Component)]
 pub(crate) struct Panel;
 #[derive(Resource)]
@@ -352,6 +367,7 @@ fn capturar(
     s: Res<Sala>,
     p: Res<Partida>,
     pantalla: Res<State<Pantalla>>,
+    compas: Res<crate::compas::Compas>,
     mut t: Local<Option<Instant>>,
 ) {
     let mut d = s.0.lock().unwrap();
@@ -379,6 +395,7 @@ fn capturar(
     d.jugando = *pantalla.get() == Pantalla::Juego && p.mitades();
     if !d.jugando || !d.reciente(500) {
         d.imagen = Arc::default();
+        d.relojes.clear();
         d.pulsado = 0;
         d.pendiente = 0;
         return;
@@ -392,6 +409,10 @@ fn capturar(
     d.en_vuelo += 1;
     d.solicitado += 1;
     let numero = d.solicitado;
+    d.relojes.push_back((numero, compas.pos));
+    if d.relojes.len() > 240 {
+        d.relojes.pop_front();
+    }
     c.spawn(Screenshot(vista.1.clone()))
         .observe(move |f: On<ScreenshotCaptured>, s: Res<Sala>| enviar(f, s, numero));
 }

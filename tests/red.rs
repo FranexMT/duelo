@@ -1,7 +1,7 @@
 //! Dos copias del juego, sin ventana, conectadas de verdad por la red de este equipo.
 
 use bevy::{prelude::*, state::app::StatesPlugin};
-use duelo3d::{actor::*, datos::*, ia::Ia, objetos::*, partida::*, red::*, sala::de_anfitrion};
+use duelo3d::{actor::*, compas::{Compas, Fuente, Oido}, datos::*, ia::Ia, objetos::*, partida::*, red::*, sala::de_anfitrion};
 use std::time::{Duration, Instant};
 
 fn equipo() -> App {
@@ -103,6 +103,34 @@ fn el_invitado_mueve_y_golpea_en_la_partida_del_otro() {
     par.b.world_mut().get_mut::<Actor>(suyo).unwrap().intencion = Intencion { apuntar: Some(Vec3::ZERO), ..default() };
     par.hasta("el golpe", |a, b| heroe(a, 0).2 < vida && heroe(b, 0).2 < vida);
     par.hasta("la misma posición", |a, b| heroe(a, 1).1.distance(heroe(b, 1).1) < 0.05);
+}
+
+#[test]
+fn al_invitado_se_le_juzga_por_la_musica_que_oye_el() {
+    let mut par = conectar(false);
+    // Suenan desfasados medio tiempo: lo que en un equipo es a tiempo, en el otro no.
+    for (app, fase) in [(&mut par.a, 0.5), (&mut par.b, 0.0)] {
+        let inicio = Instant::now();
+        app.add_systems(First, move |mut c: ResMut<Compas>| {
+            (c.fuente, c.periodo, c.energia) = (Fuente::Propia, 0.6, 0.2);
+            c.pos = inicio.elapsed().as_secs_f64() / 0.6 + fase;
+        });
+    }
+    par.empezar();
+    for _ in 0..10 { par.paso(); }
+    let (suyo, ..) = heroe(&mut par.b, 1);
+    par.hasta("su tiempo", |_, b| {
+        let f = b.world().resource::<Compas>().pos.fract();
+        !(0.02..0.97).contains(&f)
+    });
+    par.b.world_mut().get_mut::<Actor>(suyo).unwrap().intencion = Intencion { accion: Some(Accion::Ligero), ..default() };
+    par.paso();
+    par.b.world_mut().get_mut::<Actor>(suyo).unwrap().intencion = Intencion::default();
+    let (e, ..) = heroe(&mut par.a, 1);
+    par.hasta("que se juzgue", |a, _| { let c = &a.world().get::<Oido>(e).unwrap().c; c.perfectos + c.buenas + c.fallos > 0 });
+    let c = &par.a.world().get::<Oido>(e).unwrap().c;
+    assert_eq!((c.perfectos + c.buenas, c.fallos), (1, 0));
+    par.hasta("la carga en su pantalla", |_, b| b.world().get::<Oido>(suyo).unwrap().c.cargas == 1);
 }
 
 #[test]

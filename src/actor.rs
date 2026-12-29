@@ -404,7 +404,8 @@ impl Actor {
         self.nota = None;
         if let Some(r) = self.en_espera.take() {
             self.ritmo_x = r.factor;
-            self.a_ritmo = r.nota.is_some();
+            // Entre personas el golpe a tiempo pega más, pero no persigue al rival.
+            self.a_ritmo = r.nota.is_some() && !self.duelo;
             self.lanza = r.lanza;
             self.nota = r.nota;
         }

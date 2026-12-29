@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_cha
 use std::time::{Duration, Instant};
 
 use crate::actor::*;
-use crate::compas::{Juicio, Remate};
+use crate::compas::{Juicio, Oido, Pulso, Remate};
 use crate::datos::*;
 use crate::objetos::*;
 use crate::partida::*;
@@ -25,7 +25,7 @@ pub const PUERTO: u16 = 47800;
 const PUERTO_ANUNCIO: u16 = 47801;
 const ANUNCIO: &[u8] = b"duelo3d";
 /// Cambiar al tocar el formato de los mensajes.
-const PROTOCOLO: u64 = 2;
+const PROTOCOLO: u64 = 3;
 const MENSAJE_MAX: usize = 64 * 1024;
 /// Sin noticias durante este tiempo, se da por perdido al otro.
 const SILENCIO: Duration = Duration::from_secs(10);
@@ -52,7 +52,7 @@ macro_rules! numeros {
         fn saca(b: &mut &[u8]) -> Option<Self> { trozo(b).map(<$t>::from_le_bytes) }
     })* };
 }
-numeros!(u8, u32, u64);
+numeros!(u8, u32, u64, i64);
 
 impl Envia for f32 {
     fn pon(&self, b: &mut Vec<u8>) {
@@ -255,7 +255,7 @@ variantes! {
     Mensaje {
         0 Hola { version, heroe }
         1 Heroe { heroe }
-        2 Orden { intencion, elige }
+        2 Orden { intencion, elige, pulso }
         3 Sala { trato }
         4 Rechazo {}
         5 Empieza { trato, rival }
@@ -265,12 +265,14 @@ variantes! {
 
 campos! {
     Intencion { mover, accion, bloquear, para, corta_salto, mirar, apuntar }
+    Pulso { suena, pos, periodo, energia, acento, frases, compas }
+    FotoRitmo { racha, cargas, usado, notas, juicio, hace, motivo }
     Trato { juntos, dificultad, anfitrion }
     Foto { t, pausado, partida, actores, cosas, sucesos }
     FotoPartida { oleada, rondas, entre, sala, quedan, oferta, elige, elige2, mejoras, mejoras2, auxilio, tiempo, bajas, victoria, empate, t_final }
     FotoActor {
         id, de, clase, bando, pos, giro, vida, vida_max, energia, aguante, estado, t, serie, vel, tempo, alto, vy, saltos, planta,
-        pirueta, salvo, dones, t_escudo, furia, arma, contra, quema, frio,
+        pirueta, salvo, dones, t_escudo, furia, arma, contra, quema, frio, ritmo,
     }
     FotoCosa { id, pos, giro, cosa }
 }
@@ -380,7 +382,8 @@ pub struct Trato {
 enum Mensaje {
     Hola { version: u64, heroe: Clase },
     Heroe { heroe: Clase },
-    Orden { intencion: Intencion, elige: Option<usize> },
+    /// `pulso`: la música que oye, para juzgarle por ella.
+    Orden { intencion: Intencion, elige: Option<usize>, pulso: Option<Pulso> },
     Sala { trato: Trato },
     Rechazo {},
     Empieza { trato: Trato, rival: Clase },
@@ -448,6 +451,42 @@ struct FotoActor {
     contra: f32,
     quema: [f32; 2],
     frio: f32,
+    /// Solo en un duelo.
+    ritmo: Option<FotoRitmo>,
+}
+
+struct FotoRitmo {
+    racha: u32,
+    cargas: u32,
+    usado: i64,
+    notas: Vec<Accion>,
+    juicio: Option<Juicio>,
+    /// Tiempos desde ese juicio.
+    hace: f64,
+    motivo: u8,
+}
+
+impl FotoRitmo {
+    fn de(o: &Oido) -> Self {
+        let c = &o.c;
+        FotoRitmo {
+            racha: c.racha,
+            cargas: c.cargas,
+            usado: c.usado,
+            notas: c.notas.iter().map(|n| n.1).collect(),
+            juicio: c.juicio.map(|j| j.0),
+            hace: c.juicio.map_or(0.0, |j| c.pos - j.1),
+            motivo: o.motivo,
+        }
+    }
+
+    fn aplicar(&self, o: &mut Oido) {
+        o.motivo = self.motivo;
+        let c = &mut o.c;
+        (c.racha, c.cargas, c.usado) = (self.racha, self.cargas, self.usado);
+        c.notas = self.notas.iter().take(4).map(|a| (0, *a)).collect();
+        c.juicio = self.juicio.map(|j| (j, c.pos - self.hace));
+    }
 }
 
 struct ArmaUsos {
@@ -473,7 +512,7 @@ enum Cosa {
 }
 
 impl FotoActor {
-    fn de(id: Entity, a: &Actor, pos: Vec3, de: Option<usize>) -> Self {
+    fn de(id: Entity, a: &Actor, pos: Vec3, de: Option<usize>, oido: Option<&Oido>) -> Self {
         let d = &a.dones;
         FotoActor {
             id,
@@ -504,6 +543,7 @@ impl FotoActor {
             contra: a.contra,
             quema: [a.quema.0, a.quema.1],
             frio: a.frio,
+            ritmo: oido.map(FotoRitmo::de),
         }
     }
 
@@ -891,7 +931,7 @@ fn obedecer(
     mut p: ResMut<Partida>,
     pantalla: Res<State<Pantalla>>,
     mut sig: ResMut<NextState<Pantalla>>,
-    mut suyo: Query<&mut Actor, With<Segundo>>,
+    mut suyo: Query<(&mut Actor, Option<&mut Oido>), With<Segundo>>,
 ) {
     if *pantalla.get() == Pantalla::Red || *pantalla.get() == Pantalla::Menu {
         return;
@@ -900,11 +940,19 @@ fn obedecer(
         cortar(&mut red, &mut sig);
         return;
     };
-    let Ok(mut a) = suyo.single_mut() else { return };
+    let Ok((mut a, mut oido)) = suyo.single_mut() else { return };
     (a.intencion.accion, a.intencion.para) = (None, false);
     let fuera = Vec3::splat(ARENA * 2.0);
+    let mut pulsada = false;
     for m in mensajes {
-        let Mensaje::Orden { intencion: i, elige } = m else { continue };
+        let Mensaje::Orden { intencion: i, elige, pulso } = m else { continue };
+        // Si llegan varias juntas, cuenta el reloj de la que trae la pulsación.
+        pulsada |= i.accion.is_some();
+        if let (Some(o), Some(x)) = (&mut oido, pulso.filter(Pulso::sensato))
+            && (i.accion.is_some() || !pulsada)
+        {
+            o.c.en_hora(&x);
+        }
         // Varias en un cuadro: lo que se pulsa una vez no puede perderse.
         let (accion, para) = (i.accion.or(a.intencion.accion), i.para || a.intencion.para);
         let sitio = |p: Option<Vec3>| p.map(|p| p.clamp(-fuera, fuera));
@@ -933,7 +981,7 @@ fn emitir(
     p: Res<Partida>,
     pantalla: Res<State<Pantalla>>,
     mut sucesos: MessageReader<Suceso>,
-    actores: Query<(Entity, &Actor, &Transform, Option<&De>)>,
+    actores: Query<(Entity, &Actor, &Transform, Option<&De>, Option<&Oido>)>,
     disparos: Query<(Entity, &Proyectil, &Transform)>,
     caen: Query<(Entity, &Meteoro, &Transform)>,
     objetos: Query<(Entity, &Caido, &Transform)>,
@@ -974,7 +1022,7 @@ fn emitir(
             empate: p.empate,
             t_final: p.t_final,
         },
-        actores: actores.iter().map(|(e, a, tf, de)| FotoActor::de(e, a, tf.translation, de.map(|d| d.0))).collect(),
+        actores: actores.iter().map(|(e, a, tf, de, o)| FotoActor::de(e, a, tf.translation, de.map(|d| d.0), o)).collect(),
         cosas: disparos
             .iter()
             .map(|(e, x, tf)| cosa(e, tf, Cosa::Disparo { forma: x.forma, elemento: x.elemento, bando: x.bando, vel: x.vel, radio: x.radio, vida: x.vida, color: x.color }))
@@ -988,13 +1036,15 @@ fn emitir(
 }
 
 /// El invitado envía lo que quiere hacer su héroe; en los menús, nada.
-fn ordenar(mut red: ResMut<Red>, p: Res<Partida>, pantalla: Res<State<Pantalla>>, suyo: Query<&Actor, With<Segundo>>) {
-    let intencion = suyo.single().ok().filter(|_| *pantalla.get() == Pantalla::Juego).map_or(Intencion::default(), |a| a.intencion);
+fn ordenar(mut red: ResMut<Red>, p: Res<Partida>, pantalla: Res<State<Pantalla>>, suyo: Query<(&Actor, Option<&Oido>), With<Segundo>>) {
+    let suyo = suyo.single().ok();
+    let intencion = suyo.filter(|_| *pantalla.get() == Pantalla::Juego).map_or(Intencion::default(), |a| a.0.intencion);
+    let pulso = suyo.and_then(|a| a.1).map(|o| o.c.pulso());
     if let Some(c) = &mut red.cable {
         // Con atasco espera, salvo que haya algo que no puede perderse.
         c.empujar();
         if c.cola.is_empty() || intencion.accion.is_some() || intencion.para {
-            c.enviar(&Mensaje::Orden { intencion, elige: p.elige2.filter(|_| p.oferta.is_some()) });
+            c.enviar(&Mensaje::Orden { intencion, elige: p.elige2.filter(|_| p.oferta.is_some()), pulso });
         }
     }
 }
@@ -1058,7 +1108,7 @@ fn recibir(
     mut sig: ResMut<NextState<Pantalla>>,
     viejos: Query<Entity, With<DePartida>>,
     mut ev: MessageWriter<Suceso>,
-    mut actores: Query<(&mut Actor, &mut Rastro)>,
+    mut actores: Query<(&mut Actor, &mut Rastro, Option<&mut Oido>)>,
     mut cosas: Query<(Option<&mut Proyectil>, Option<&mut Meteoro>, Option<&mut Caido>, Option<&mut Cofre>, &mut Rastro), Without<Actor>>,
 ) {
     if matches!(pantalla.get(), Pantalla::Red | Pantalla::Menu) {
@@ -1086,7 +1136,7 @@ fn recibir(
                 for (id, pos, giro) in foto.actores.iter().map(|a| (a.id, a.pos, Quat::from_rotation_y(a.giro))).chain(foto.cosas.iter().map(|c| (c.id, c.pos, c.giro))) {
                     let Some(&e) = red.mapa.get(&id) else { continue };
                     let punto = (foto.t, pos, giro);
-                    let r = if let Ok((_, r)) = actores.get_mut(e) { r } else if let Ok((.., r)) = cosas.get_mut(e) { r } else { continue };
+                    let r = if let Ok((_, r, _)) = actores.get_mut(e) { r } else if let Ok((.., r)) = cosas.get_mut(e) { r } else { continue };
                     let r = &mut r.into_inner().0;
                     r.push_back(punto);
                     if r.len() > 12 {
@@ -1118,8 +1168,11 @@ fn recibir(
 
     for a in &f.actores {
         if let Some(&e) = red.mapa.get(&a.id) {
-            if let Ok((mut b, _)) = actores.get_mut(e) {
+            if let Ok((mut b, _, oido)) = actores.get_mut(e) {
                 a.aplicar(&mut b);
+                if let (Some(mut o), Some(r)) = (oido, &a.ritmo) {
+                    r.aplicar(&mut o);
+                }
             }
             continue;
         }
@@ -1132,6 +1185,9 @@ fn recibir(
             Some(0) => _ = e.insert(Jugador),
             Some(_) => _ = e.insert(Segundo),
             None => {}
+        }
+        if a.ritmo.is_some() {
+            e.insert(Oido::default());
         }
         red.mapa.insert(a.id, e.id());
     }

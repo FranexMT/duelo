@@ -41,7 +41,10 @@ La pantalla se parte en dos: cada jugador tiene su cámara, su marcador y sus ob
 En el menú (o con `cargo run --release -- --local`) hay dos modos:
 
 - **Dos jugadores: duelo**: uno contra otro. Se encaran solos. Gana quien se lleva dos
-  rondas; en cada una se empieza con la vida llena, y al acabar hay revancha.
+  rondas; en cada una se empieza con la vida llena, y al acabar hay revancha. Cada uno lleva su
+  racha, sus cargas y sus remates: a tiempo se pega hasta un 60 % más, y a destiempo, un 10 %
+  menos. En red se juzga a cada uno por la música que oye él, y en el navegador, por el cuadro
+  que tenía delante.
 - **Dos jugadores: oleadas**: juntos contra la cripta. Salen más enemigos y los jefes aguantan
   más. No hay fuego amigo, cada uno elige su mejora y de los cofres sale una reliquia por
   jugador. Si uno cae, el otro lo levanta quedándose a su lado; también vuelve al acabar la

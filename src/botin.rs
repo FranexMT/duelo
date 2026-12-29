@@ -255,6 +255,7 @@ fn mostrar_arma(
 fn brillar(
     time: Res<Time>,
     compas: Res<Compas>,
+    oidos: Query<(&crate::compas::Oido, &De)>,
     mut commands: Commands,
     iconos: Res<Iconos>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -274,13 +275,14 @@ fn brillar(
     for (b, de, mut tf, mut g, mut vis, mat) in &mut q {
         let Some((a, an, _)) = heroes.iter().find(|h| h.2 == de) else { continue };
         let lista = a.elementos();
+        let rango = oidos.iter().find(|o| o.1 == de).map_or(compas.rango(), |o| o.0.c.rango());
         let color = if a.contra > 0.0 {
             Some([1.0, 0.75, 0.2])
         } else if !lista.is_empty() {
             // Con varios elementos, un puño de cada y van rotando.
             Some(lista[((t * 0.8) as usize + b.0) % lista.len()].color())
-        } else if compas.rango() >= 2 {
-            Some(COLOR_RANGO[compas.rango()])
+        } else if rango >= 2 {
+            Some(COLOR_RANGO[rango])
         } else {
             None
         };

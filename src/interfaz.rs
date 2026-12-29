@@ -61,7 +61,7 @@ impl Plugin for InterfazPlugin {
                     pausar.run_if(in_state(Pantalla::Juego)),
                     (barras, avisos, socorro, (anunciar, aviso_pausa).chain(), numeros_nuevos).after(Simulacion).run_if(in_state(Pantalla::Juego)),
                     (barras_enemigas, mira).after(Encuadre).run_if(in_state(Pantalla::Juego)),
-                    (marcador_ritmo.run_if(solitario), lista_remates, ofrecer, leccion).after(Simulacion).run_if(in_state(Pantalla::Juego)),
+                    (marcador_ritmo, lista_remates, ofrecer, leccion).after(Simulacion).run_if(in_state(Pantalla::Juego)),
                     (subir_numeros, mover_suma).after(Encuadre),
                     cancion,
                     pantalla_completa,
@@ -394,6 +394,7 @@ fn pantalla_pausa(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, mand
             lineas.extend(controles(j, mando).split('\n').map(String::from));
             lineas.push(String::new());
         }
+        if p.versus() { lineas.push("Pega cuando se cierre el aro: a tiempo haces más daño, cargas el fuerte y puedes tocar un remate.".into()); }
         if p.versus() { lineas.push("Finta al cubrirte antes del impacto (12 de aguante). Tras esquivar justo, ataca de inmediato.".into()); }
         lineas.push(if p.juntos {
             "Si tu compañero cae, quédate a su lado para levantarlo    J1 gira la cámara con el ratón; J2, con coma y punto".into()
@@ -417,8 +418,8 @@ fn pantalla_pausa(mut commands: Commands, f: Res<Fuentes>, p: Res<Partida>, mand
     .map(String::from)
     .into();
     if p.local {
-        // Entre dos no hay racha.
-        l.retain(|s| !s.contains("a tiempo") && !s.contains("al compás"));
+        // En las oleadas para dos no hay racha.
+        l.retain(|s| p.versus() && !s.contains("levanta al enemigo") || !s.contains("a tiempo") && !s.contains("al compás"));
         l.push(if p.invitado() { "La partida sigue mientras estás aquí" } else { "La partida está en pausa para los dos" }.into());
     }
     let mias = p.mejoras_de(p.vista.unwrap_or(0));
@@ -782,7 +783,7 @@ fn crear_hud(web: Option<Res<crate::navegador::Vista>>, mut commands: Commands, 
                 .with_children(|p| {
                     p.spawn((letra(&f.titulo, "", 64.0, ORO), TextShadow::default(), ComboTexto));
                 });
-            crear_racha(r, &f);
+            crear_racha(r, &f, 0, false);
         }
         if p.modo == Modo::Practica {
             r.spawn(Node { position_type: PositionType::Absolute, top: px(70), width: percent(100), justify_content: JustifyContent::Center, ..default() })
@@ -821,6 +822,9 @@ fn marcador(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes, p: &Partida, j
     if p.local {
         r.spawn(Node { position_type: PositionType::Absolute, top: percent(36), width: percent(100), justify_content: JustifyContent::Center, ..default() })
             .with_child((letra(&f.titulo, "", 25.0, HUESO), TextShadow::default(), TextLayout::new_with_justify(Justify::Center), Socorro, De(j)));
+    }
+    if p.versus() {
+        crear_racha(r, f, j, p.mitades());
     }
     r.spawn((
         Node { position_type: PositionType::Absolute, width: px(16), height: px(16), border: UiRect::all(px(3)), border_radius: BorderRadius::all(px(8)), ..default() },
@@ -1005,13 +1009,14 @@ struct Simbolo(usize, usize);
 #[derive(Component)]
 struct Cancion;
 
-fn crear_racha(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
-    r.spawn(Node { position_type: PositionType::Absolute, right: px(60), top: percent(50), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() })
+/// `media`: en media pantalla va más pequeño y sin nombrar teclas, que cada uno tiene las suyas.
+fn crear_racha(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes, de: usize, media: bool) {
+    r.spawn(Node { position_type: PositionType::Absolute, right: px(if media { 22 } else { 60 }), top: percent(50), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() })
         .with_children(|p| {
-            p.spawn((letra(&f.titulo, "", 88.0, HUESO), TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK }, Rango));
-            p.spawn((letra(&f.texto, "", 20.0, HUESO), TextShadow::default(), Racha));
+            p.spawn((letra(&f.titulo, "", 88.0, HUESO), TextShadow { offset: Vec2::splat(3.0), color: Color::BLACK }, Rango, De(de)));
+            p.spawn((letra(&f.texto, "", if media { 17.0 } else { 20.0 }, HUESO), TextShadow::default(), Racha, De(de)));
         });
-    r.spawn(Node { position_type: PositionType::Absolute, left: px(34), top: percent(34), flex_direction: FlexDirection::Column, row_gap: px(8), ..default() })
+    r.spawn(Node { position_type: PositionType::Absolute, left: px(if media { 22 } else { 34 }), top: percent(34), flex_direction: FlexDirection::Column, row_gap: px(8), ..default() })
         .with_children(|p| {
             for (i, (_, nombre, notas)) in REMATES.iter().enumerate() {
                 p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }).with_children(|p| {
@@ -1019,6 +1024,9 @@ fn crear_racha(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
                     p.spawn(Node { column_gap: px(4), ..default() }).with_children(|p| {
                         for (j, n) in notas.iter().enumerate() {
                             let s = match n {
+                                Accion::Ligero if media => "Lig",
+                                Accion::Fuerte if media => "Fue",
+                                Accion::Esquivar if media => "Esq",
                                 Accion::Ligero => "{l}",
                                 Accion::Fuerte => "{f}",
                                 Accion::Esquivar => "{e}",
@@ -1031,6 +1039,7 @@ fn crear_racha(r: &mut RelatedSpawnerCommands<ChildOf>, f: &Fuentes) {
                                 Node { width: px(38), height: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border_radius: BorderRadius::all(px(3)), ..default() },
                                 BackgroundColor(NOCHE),
                                 Simbolo(i, j),
+                                De(de),
                             ))
                             .with_child((letra(&f.texto, "", 14.0, HUESO), Plantilla(s.into())));
                         }
@@ -1114,29 +1123,49 @@ fn color_rango(c: &Compas) -> Color {
 
 #[allow(clippy::type_complexity)]
 fn marcador_ritmo(
-    c: Res<Compas>,
-    mut rango: Single<(&mut Text, &mut TextColor, &mut TextFont), With<Rango>>,
-    mut racha: Single<&mut Text, (With<Racha>, Without<Rango>)>,
+    comun: Res<Compas>,
+    p: Res<Partida>,
+    oidos: Query<(&Oido, &De)>,
+    mut rangos: Query<(&mut Text, &mut TextColor, &mut TextFont, &De), With<Rango>>,
+    mut rachas: Query<(&mut Text, &De), (With<Racha>, Without<Rango>)>,
 ) {
-    let r = RANGOS[c.rango()];
-    let letra = if c.activo() { r.1 } else { "" };
-    if rango.0.0 != letra {
-        rango.0.0 = letra.into();
-        rango.1.0 = color_rango(&c);
+    for (mut texto, mut color, mut letra_, de) in &mut rangos {
+        let c = ritmo_de(&comun, &oidos, de);
+        let letra = if c.activo() { RANGOS[c.rango()].1 } else { "" };
+        if texto.0 != letra {
+            texto.0 = letra.into();
+            color.0 = color_rango(c);
+        }
+        // La letra late con la música.
+        let tam = ((88.0 + 14.0 * c.latido()) * if p.mitades() { 0.7 } else { 1.0 }).round();
+        if letra_.font_size != tam && !letra.is_empty() {
+            letra_.font_size = tam;
+        }
     }
-    // La letra late con la música.
-    let tam = (88.0 + 14.0 * c.latido()).round();
-    if rango.2.font_size != tam && !letra.is_empty() {
-        rango.2.font_size = tam;
-    }
-    let s = if c.activo() && c.racha > 0 { format!("Racha {}    Daño x{:.2}", c.racha, r.2) } else { String::new() };
-    if racha.0 != s {
-        racha.0 = s;
+    for (mut texto, de) in &mut rachas {
+        let c = ritmo_de(&comun, &oidos, de);
+        let s = if !c.activo() || c.racha == 0 {
+            String::new()
+        } else if p.versus() {
+            // Entre personas el premio de daño es menor: ver `factor_duelo`.
+            format!("Racha {}", c.racha)
+        } else {
+            format!("Racha {}    Daño x{:.2}", c.racha, RANGOS[c.rango()].2)
+        };
+        if texto.0 != s {
+            texto.0 = s;
+        }
     }
 }
 
-fn lista_remates(c: Res<Compas>, mut q: Query<(&Simbolo, &mut BackgroundColor)>) {
-    for (s, mut b) in &mut q {
+/// En un duelo cada uno lleva su ritmo; si no, el de la partida.
+fn ritmo_de<'a>(comun: &'a Compas, oidos: &'a Query<(&Oido, &De)>, de: &De) -> &'a Compas {
+    oidos.iter().find(|o| o.1 == de).map_or(comun, |o| &o.0.c)
+}
+
+fn lista_remates(comun: Res<Compas>, oidos: Query<(&Oido, &De)>, mut q: Query<(&Simbolo, &De, &mut BackgroundColor)>) {
+    for (s, de, mut b) in &mut q {
+        let c = ritmo_de(&comun, &oidos, de);
         let hecho = c.activo() && s.1 < c.avance(&REMATES[s.0].2);
         let color = if hecho { ROJO } else { NOCHE };
         if b.0 != color {
@@ -1196,29 +1225,36 @@ struct Veredicto;
 struct BarraEnemiga(Entity);
 
 #[allow(clippy::too_many_arguments)]
-fn numeros_nuevos(compas: Res<Compas>, p: Res<Partida>, capas: Res<Capas>, ojos: Ojos, mut commands: Commands, objetivo: Res<Objetivo>, donde: Query<(&Actor, &Transform)>, f: Res<Fuentes>, mut sucesos: MessageReader<Suceso>, mut n: Local<u32>, previos: Query<Entity, With<Veredicto>>, mut sumas: Query<(Entity, &mut Suma, &mut Text)>) {
+fn numeros_nuevos(compas: Res<Compas>, p: Res<Partida>, capas: Res<Capas>, ojos: Ojos, mut commands: Commands, objetivo: Res<Objetivo>, donde: Query<(&Actor, &Transform)>, f: Res<Fuentes>, mut sucesos: MessageReader<Suceso>, mut n: Local<u32>, heroes: Query<(&Transform, &De, &Oido)>, previos: Query<(Entity, &De), With<Veredicto>>, mut sumas: Query<(Entity, &mut Suma, &mut Text)>) {
     for s in sucesos.read() {
         if let Suceso::Nota { pos, juicio, dorada } = *s {
+            // En un duelo la nota es de quien está en ese sitio, y solo la ve él.
+            let autor = heroes.iter().min_by(|a, b| a.0.translation.distance_squared(pos).total_cmp(&b.0.translation.distance_squared(pos)));
+            let j = autor.map_or(0, |a| a.1.0);
+            if !p.vistas().contains(&j) {
+                continue;
+            }
             // Solo se lee el último: uno sobre otro no se entienden.
-            for e in &previos {
+            for (e, _) in previos.iter().filter(|x| x.1.0 == j) {
                 commands.entity(e).try_despawn();
             }
             let (texto, tam, color) = match juicio {
                 Juicio::Perfecto | Juicio::Bien if dorada => ("¡Doble!", 36.0, ORO),
                 Juicio::Perfecto => ("¡Perfecto!", 30.0, ORO),
                 Juicio::Bien => ("Bien", 24.0, Color::srgb(0.65, 0.85, 1.0)),
-                Juicio::Fuera => (compas.aviso_fallo(), 23.0, Color::srgb(1.0, 0.58, 0.42)),
+                Juicio::Fuera => (autor.map_or(compas.aviso_fallo(), |a| MOTIVOS[a.2.motivo as usize % MOTIVOS.len()]), 23.0, Color::srgb(1.0, 0.58, 0.42)),
             };
             // Se lee sobre el enemigo, que es donde está la vista.
-            let mundo = objetivo.0.and_then(|e| donde.get(e).ok()).map_or(pos + Vec3::Y * 2.7, |(a, t)| t.translation + Vec3::Y * 2.3 * a.clase.ficha().escala);
+            let rival = heroes.iter().find(|h| h.1.0 != j).map(|h| h.0.translation + Vec3::Y * 2.3);
+            let mundo = rival.unwrap_or_else(|| objetivo.0.and_then(|e| donde.get(e).ok()).map_or(pos + Vec3::Y * 2.7, |(a, t)| t.translation + Vec3::Y * 2.3 * a.clase.ficha().escala));
             commands.spawn((
                 letra(&f.titulo, texto, tam, color),
                 TextShadow { offset: Vec2::splat(2.0), color: Color::BLACK },
                 Node { position_type: PositionType::Absolute, left: px(-300), ..default() },
                 Numero { mundo, vida: 0.55, dura: 0.8, lado: -1.0, fuerza: 0.0 },
                 Veredicto,
-                De(0),
-                ChildOf(capas.0[0]),
+                De(j),
+                ChildOf(capas.0[j]),
                 DePartida,
             ));
         }

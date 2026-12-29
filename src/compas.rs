@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use crate::actor::*;
-use crate::partida::Jugador;
+use crate::partida::{De, Jugador, Partida};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fuente {
@@ -107,7 +107,7 @@ pub struct Compas {
     impactos: Vec<u64>,
     pub pronto: u32,
     pub tarde: u32,
-    usado: i64,
+    pub(crate) usado: i64,
     frases: [u8; 3],
     compas: i64,
     previo: f64,
@@ -435,6 +435,197 @@ impl Compas {
     pub fn avance(&self, secuencia: &[Accion; 4]) -> usize {
         let n = &self.notas;
         (0..=n.len().min(3)).rev().find(|&k| n[n.len() - k..].iter().map(|x| x.1).eq(secuencia[..k].iter().copied())).unwrap_or(0)
+    }
+}
+
+/// Lo que hace falta para juzgar a quien toca con la música de otro equipo.
+#[derive(Clone, Copy, Debug)]
+pub struct Pulso {
+    pub suena: bool,
+    pub pos: f64,
+    pub periodo: f32,
+    pub energia: f32,
+    pub acento: i64,
+    pub frases: [u8; 3],
+    pub compas: i64,
+}
+
+impl Pulso {
+    /// Llega de fuera: unos números absurdos no son de este juego.
+    pub fn sensato(&self) -> bool {
+        let cerca = |x: i64| x.unsigned_abs() < 1 << 40;
+        (0.1..5.0).contains(&self.periodo) && self.pos.abs() < 1e12 && cerca(self.acento) && cerca(self.compas)
+    }
+}
+
+/// Por qué no contó una pulsación.
+pub const MOTIVOS: [&str; 3] = ["Pulso repetido", "Muy pronto", "Tarde"];
+
+/// El ritmo de cada luchador en un duelo entre jugadores: la racha, las cargas y las
+/// notas son suyas y el reloj lo pone la música que él oye.
+#[derive(Component, Default)]
+pub struct Oido {
+    pub c: Compas,
+    /// Tiempos de retraso con los que ve la partida (en el navegador).
+    pub retraso: f64,
+    /// Motivo del último fallo, de `MOTIVOS`.
+    pub motivo: u8,
+}
+
+impl Oido {
+    pub fn nuevo(de: usize) -> Self {
+        // Cada uno numera sus notas aparte: los aciertos de uno no son del otro.
+        Oido { c: Compas { ultima: (de as u64) << 32, ..default() }, ..default() }
+    }
+}
+
+impl Compas {
+    pub fn pulso(&self) -> Pulso {
+        let Compas { pos, periodo, energia, acento, frases, compas, .. } = *self;
+        Pulso { suena: self.activo(), pos, periodo, energia, acento, frases, compas }
+    }
+
+    /// Pone el reloj en hora sin tocar la racha.
+    pub fn en_hora(&mut self, p: &Pulso) {
+        let fuente = if p.suena { Fuente::Propia } else { Fuente::Nada };
+        if fuente != self.fuente || (p.pos - self.pos).abs() > 4.0 {
+            self.cambiar_origen(p.pos);
+        }
+        (self.fuente, self.pos, self.periodo, self.energia, self.acento) = (fuente, p.pos, p.periodo, p.energia, p.acento);
+        (self.frases, self.compas) = (p.frases, p.compas);
+    }
+}
+
+/// Lleva el reloj común a los dos luchadores. Al que juega desde otro equipo se lo
+/// pone en hora `red`, con la música que oye él.
+pub fn afinar(mut c: ResMut<Compas>, p: Res<Partida>, mut oidos: Query<(&mut Oido, &De)>) {
+    if c.activo() {
+        c.frasear();
+    }
+    let pulso = c.pulso();
+    for (mut o, de) in &mut oidos {
+        if p.vista != Some(0) || de.0 == 0 {
+            o.c.en_hora(&pulso);
+        }
+    }
+}
+
+/// Daño de una acción en un duelo entre jugadores. Va acotado: el ritmo da ventaja,
+/// pero no decide él solo.
+fn factor_duelo(j: Juicio, dorada: bool, rango: usize, cargas: u32) -> f32 {
+    let base = match j {
+        Juicio::Fuera => return 0.9,
+        Juicio::Bien => 1.05,
+        Juicio::Perfecto => 1.12,
+    };
+    base + 0.03 * rango as f32 + 0.1 * dorada as u32 as f32 + 0.08 * cargas as f32
+}
+
+/// Como `juzgar`, para dos personas que se enfrentan.
+pub fn juzgar_duelo(
+    mut commands: Commands,
+    mut aciertos: MessageReader<NotaAcertada>,
+    mut leer: ParamSet<(MessageReader<Suceso>, MessageWriter<Suceso>)>,
+    mut danos: MessageWriter<Dano>,
+    mut q: Query<(Entity, &mut Actor, &mut Oido, &Transform)>,
+) {
+    let sucesos: Vec<Suceso> = leer.p0().read().copied().collect();
+    let aciertos: Vec<u64> = aciertos.read().map(|n| n.0).collect();
+    let sitios: Vec<(Entity, Vec3, bool)> = q.iter().map(|(e, a, _, t)| (e, t.translation, a.vivo())).collect();
+    let mut ev = leer.p1();
+    for (yo, mut a, mut o, tf) in &mut q {
+        let Oido { c, retraso, motivo } = &mut *o;
+        let pos = tf.translation;
+        if a.intencion.accion.is_some() {
+            a.en_espera = Some(RitmoAccion { nota: None, factor: 1.0, lanza: false });
+        }
+        if !c.activo() {
+            a.ritmo_x = 1.0;
+            continue;
+        }
+        let ahora = c.pos;
+        let pasa = (ahora - c.previo).clamp(0.0, 0.5);
+        c.previo = ahora;
+        c.pendientes.retain(|p| p.caduca > ahora);
+        let ultima = c.ultima;
+        c.impactos.retain(|&id| id + 8 >= ultima);
+        for &id in &aciertos {
+            if let Some(i) = c.pendientes.iter().position(|p| p.id == id) {
+                let p = c.pendientes.swap_remove(i);
+                c.impactos.push(id);
+                c.premiar(p.racha, p.puntos);
+            }
+        }
+        let mio = a.bando == Bando::Heroe;
+        for s in &sucesos {
+            match *s {
+                Suceso::Impacto { victima, .. } if victima == yo => c.racha = c.racha * 2 / 3,
+                Suceso::Parada { heroe, .. } | Suceso::EsquivaPerfecta { heroe, .. } if heroe == mio => {
+                    c.premiar(2, 0);
+                    c.cargas = (c.cargas + 1).min(CARGAS_MAX);
+                }
+                _ => {}
+            }
+        }
+        c.ocio += pasa;
+        if c.ocio > 10.0 {
+            c.ocio -= 1.0;
+            c.racha = c.racha.saturating_sub(1);
+        }
+        let puede = matches!(a.estado, Estado::Libre | Estado::Bloqueo | Estado::Ataque { .. } | Estado::Esquivar { .. } | Estado::Deslizar { .. });
+        if let Some(accion) = a.intencion.accion
+            && puede
+            && !accion.es_movimiento()
+            && !(accion == Accion::Especial && a.energia < COSTO_ESPECIAL)
+        {
+            let cargas = if accion == Fuerte { c.cargas } else { 0 };
+            // Se juzga lo que veía al pulsar.
+            c.pos = ahora - *retraso;
+            *motivo = MOTIVOS.iter().position(|m| *m == c.aviso_fallo()).unwrap_or(0) as u8;
+            let (j, dorada, _) = c.juzgar(accion);
+            c.pos = ahora;
+            if let Some(x) = &mut c.juicio {
+                // La diana enseña el resultado desde ahora.
+                x.1 = ahora;
+            }
+            let nota = (j != Juicio::Fuera).then_some(c.ultima);
+            a.en_espera = Some(RitmoAccion { nota, factor: factor_duelo(j, dorada, c.rango(), cargas), lanza: false });
+            // Esquivar a destiempo no se castiga: tampoco se anuncia.
+            if nota.is_some() || accion != Esquivar {
+                ev.write(Suceso::Nota { pos, juicio: j, dorada });
+            }
+        }
+        let Some((remate, _, ultima)) = c.remate.filter(|r| ahora >= r.1) else { continue };
+        c.remate = None;
+        if !a.vivo() || a.estado == Estado::Victoria || c.impactos.iter().filter(|id| (ultima - 3..=ultima).contains(*id)).count() < 2 {
+            continue;
+        }
+        ev.write(Suceso::Remate { pos, remate });
+        let rival = sitios.iter().find(|r| r.0 != yo && r.2);
+        let color = a.color();
+        match remate {
+            Remate::Crescendo => {
+                ev.write(Suceso::Onda { pos, radio: 5.5, color });
+                if let Some(&(victima, ..)) = rival.filter(|r| r.1.distance(pos) < 6.0) {
+                    danos.write(Dano { nota: None, victima, atacante: yo, cantidad: 18.0, origen: pos, empuje: 9.0, cuerpo_a_cuerpo: false, lanza: false, directo: false, elemento: None });
+                }
+            }
+            Remate::Armonia => {
+                a.vida = (a.vida + a.vida_max * 0.08).min(a.vida_max);
+                a.dar_energia(20.0);
+                ev.write(Suceso::Cura { pos });
+            }
+            Remate::Sincopa => {
+                if let Some(&(_, p, _)) = rival {
+                    commands.spawn((
+                        Meteoro { nota: None, bando: a.bando, dueno: yo, t: 0.0, dura: c.encajar(0.8), radio: 2.4, dano: 24.0, empuje: 8.0, color },
+                        crate::partida::DePartida,
+                        Transform::from_translation(p.with_y(0.0)),
+                        Visibility::default(),
+                    ));
+                }
+            }
+        }
     }
 }
 

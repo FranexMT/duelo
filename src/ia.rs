@@ -56,6 +56,7 @@ pub fn pensar(
     // El piloto automático también toca a ritmo: una acción por tiempo.
     let (tiempo, error) = compas.casilla();
     let a_tiempo = !compas.activo() || (error.abs() < 0.05 && *toque != tiempo);
+    let en_pulso = !compas.activo() || error.abs() < 0.05;
     // La música intensa trae ataques más seguidos y, en lo más fuerte, uno más a la vez.
     let prisa = if compas.activo() { 0.75 + 0.5 * compas.energia } else { 1.0 };
     let turnos = TURNOS + (compas.activo() && compas.nivel() == 2) as usize + (partida.dificultad == Dificultad::Dificil) as usize + partida.local as usize;
@@ -128,7 +129,7 @@ pub fn pensar(
             let quedan = paso + 1 < f.ligeros.len() || (paso < 90 && compas.activo() && a.bando == Bando::Heroe && !a.local);
             // La acción se guarda un instante, así que puede pedirse antes de acabar el golpe.
             let ritmo = compas.activo() && a.bando == Bando::Heroe && !a.local;
-            let listo = if ritmo { a_tiempo && a.t > atq.desde } else { a.t > atq.hasta };
+            let listo = if ritmo { a_tiempo && a.t > atq.desde } else { a.t > atq.hasta && (!a.duelo || en_pulso) };
             if (ia.seguir || ritmo) && quedan && listo && dist < atq.alcance + 1.5 {
                 a.intencion.accion = Some(if ritmo && compas.cargas == CARGAS_MAX { Accion::Fuerte } else { Accion::Ligero });
                 if ritmo {
@@ -145,7 +146,7 @@ pub fn pensar(
         let turno = a.bando == Bando::Heroe || ocupados < turnos || a.clase.es_jefe() || matches!(a.clase, Clase::Bomba | Clase::Tambor);
         let lado = dir.cross(Vec3::Y) * ia.lado;
         let mut mover = Vec3::ZERO;
-        if ia.espera <= 0.0 && turno && (a.bando == Bando::Enemigo || a.local || a_tiempo || dist > lejos) {
+        if ia.espera <= 0.0 && turno && (!a.duelo || en_pulso) && (a.bando == Bando::Enemigo || a.local || a_tiempo || dist > lejos) {
             let salto = matches!(f.fuerte.efecto, Efecto::Onda) && f.fuerte.avance > 4.0;
             if dist <= lejos {
                 let dado = azar.unidad();
