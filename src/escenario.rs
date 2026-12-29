@@ -10,7 +10,7 @@ use crate::azar::Azar;
 use crate::camara::{Camara, Encuadre};
 use crate::compas::Compas;
 use crate::efectos::COLOR_RANGO;
-use crate::partida::Partida;
+use crate::partida::{Modo, Partida};
 
 #[derive(Component)]
 struct Antorcha {
@@ -22,9 +22,11 @@ struct Antorcha {
 pub(crate) struct Luna;
 
 /// Color de las llamas, de la luna y de la niebla en cada sala.
-const AMBIENTE: [([f32; 3], [f32; 3], [f32; 3]); 2] = [
+/// La última es la del coliseo.
+const AMBIENTE: [([f32; 3], [f32; 3], [f32; 3]); 3] = [
     ([1.0, 0.55, 0.22], [0.62, 0.72, 1.0], [0.035, 0.03, 0.07]),
     ([0.35, 1.0, 0.45], [0.86, 0.6, 0.8], [0.045, 0.02, 0.04]),
+    ([1.0, 0.55, 0.22], [1.0, 0.80, 0.62], [0.17, 0.11, 0.17]),
 ];
 
 #[derive(Resource)]
@@ -32,12 +34,19 @@ struct Fuego(Handle<StandardMaterial>);
 
 /// Decorado que se oculta cuando tapa la vista.
 #[derive(Component, Clone, Copy)]
-enum Tapa {
+pub(crate) enum Tapa {
     Suelo,
     /// Pieza de uno de los cuatro muros.
     Muro(usize),
     /// Sala x 8 + índice en `SALAS`.
     Columna(usize),
+}
+
+/// Decorado que solo existe en uno de los dos sitios.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(crate) enum Solo {
+    Cripta,
+    Coliseo,
 }
 
 /// Luz del centro de la arena.
@@ -57,7 +66,7 @@ impl Plugin for EscenarioPlugin {
         app.insert_resource(ClearColor(Color::srgb(0.02, 0.018, 0.045)))
             .insert_resource(GlobalAmbientLight { color: Color::srgb(0.55, 0.6, 1.0), brightness: 170.0, ..default() })
             .add_systems(Startup, construir)
-            .add_systems(Update, (titilar, flotar, ambientar, despejar.after(Encuadre)));
+            .add_systems(Update, (titilar, flotar, ambientar.after(crate::cielo::cambiar), despejar.after(Encuadre)));
     }
 }
 
@@ -86,12 +95,15 @@ fn construir(
     let trofeo = cargar("sword_shield_gold");
     let velas = cargar("candle_triple");
 
-    let mut poner = |h: &Handle<Scene>, pos: Vec3, giro: f32, escala: f32, tapa: Tapa| {
-        commands.spawn((
+    let mut poner = |h: &Handle<Scene>, pos: Vec3, giro: f32, escala: f32, tapa: Tapa, donde: Option<Solo>| {
+        let mut e = commands.spawn((
             SceneRoot(h.clone()),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(giro)).with_scale(Vec3::splat(escala)),
             tapa,
         ));
+        if let Some(donde) = donde {
+            e.insert(donde);
+        }
     };
 
     for i in 0..8 {
@@ -102,10 +114,15 @@ fn construir(
             }
             let borde = i == 0 || j == 0 || i == 7 || j == 7;
             let h = if borde && azar.prob(0.3) { &losa_rota } else { &losa };
-            poner(h, Vec3::new(x, -0.05, z), (azar.unidad() * 4.0).floor() * FRAC_PI_2, 1.0, Tapa::Suelo);
+            poner(h, Vec3::new(x, -0.05, z), (azar.unidad() * 4.0).floor() * FRAC_PI_2, 1.0, Tapa::Suelo, None);
         }
     }
-    poner(&reja, Vec3::new(0.0, -0.09, 0.0), 0.0, 1.0, Tapa::Suelo);
+
+    // En el coliseo no hay reja en el centro ni segundo piso: detrás van las gradas.
+    poner(&reja, Vec3::new(0.0, -0.09, 0.0), 0.0, 1.0, Tapa::Suelo, Some(Solo::Cripta));
+    for (x, z) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
+        poner(&losa, Vec3::new(x, -0.05, z), 0.0, 1.0, Tapa::Suelo, Some(Solo::Coliseo));
+    }
 
     // Cuatro muros de dos pisos; la cara interior mira al centro.
     for lado in 0..4 {
@@ -119,16 +136,19 @@ fn construir(
                 _ if azar.prob(0.35) => &muros[1],
                 _ => &muros[0],
             };
-            poner(bajo, q * Vec3::new(x, 0.0, -16.5), giro, 1.0, Tapa::Muro(lado));
+            poner(bajo, q * Vec3::new(x, 0.0, -16.5), giro, 1.0, Tapa::Muro(lado), None);
             let alto = if azar.prob(0.22) { &muros[4] } else { &muros[0] };
-            poner(alto, q * Vec3::new(x, 4.0, -16.5), giro, 1.0, Tapa::Muro(lado));
+            poner(alto, q * Vec3::new(x, 4.0, -16.5), giro, 1.0, Tapa::Muro(lado), Some(Solo::Cripta));
         }
         for x in [-12.0, -4.0, 4.0, 12.0] {
-            poner(&pilar_deco, q * Vec3::new(x, 0.0, -16.0), giro, 1.0, Tapa::Muro(lado));
+            poner(&pilar_deco, q * Vec3::new(x, 0.0, -16.0), giro, 1.0, Tapa::Muro(lado), None);
         }
         for (i, x) in [-8.0, 0.0, 8.0].into_iter().enumerate() {
             let y = if x == 0.0 { 3.9 } else { 3.2 };
-            poner(&estandartes[(i + lado) % 3], q * Vec3::new(x, y, -16.45), giro, 1.25, Tapa::Muro(lado));
+            poner(&estandartes[(i + lado) % 3], q * Vec3::new(x, y, -16.45), giro, 1.25, Tapa::Muro(lado), Some(Solo::Cripta));
+        }
+        for x in [-6.0, 6.0] {
+            poner(&estandartes[1], q * Vec3::new(x, 0.1, -16.45), giro, 1.0, Tapa::Muro(lado), Some(Solo::Coliseo));
         }
     }
     for (sala, n, (x, z, r)) in (0..2).flat_map(|s| SALAS[s].into_iter().enumerate().map(move |(n, o)| (s, n, o))) {
@@ -139,11 +159,11 @@ fn construir(
         let n = n + sala * 8;
         let pos = Vec3::new(x, 0.0, z);
         if r < 1.5 {
-            poner(&pilar, pos, 0.0, 1.35, Tapa::Columna(n));
-            poner(&trofeo, pos + Vec3::new(0.0, 2.9, if z > 0.0 { -1.12 } else { 1.12 }), if z > 0.0 { PI } else { 0.0 }, 0.9, Tapa::Columna(n));
+            poner(&pilar, pos, 0.0, 1.35, Tapa::Columna(n), None);
+            poner(&trofeo, pos + Vec3::new(0.0, 2.9, if z > 0.0 { -1.12 } else { 1.12 }), if z > 0.0 { PI } else { 0.0 }, 0.9, Tapa::Columna(n), None);
         } else {
-            poner(&trastos[n % 4], pos, azar.rango(0.0, 6.0), 1.2, Tapa::Columna(n));
-            poner(&velas, pos + Vec3::new(x.signum() * -1.6, 0.0, 0.6), 0.0, 0.9, Tapa::Columna(n));
+            poner(&trastos[n % 4], pos, azar.rango(0.0, 6.0), 1.2, Tapa::Columna(n), None);
+            poner(&velas, pos + Vec3::new(x.signum() * -1.6, 0.0, 0.6), 0.0, 0.9, Tapa::Columna(n), None);
         }
     }
 
@@ -207,7 +227,7 @@ fn construir(
 fn titilar(partida: Res<Partida>, time: Res<Time>, compas: Res<Compas>, mut foco: Query<&mut PointLight, (With<Foco>, Without<Antorcha>)>, mut q: Query<(&Antorcha, &mut Transform, Option<&mut PointLight>)>) {
     let t = time.elapsed_secs();
     // Todo el fuego late con la música, más cuanto más fuerte suena.
-    let exterior = partida.modo == crate::partida::Modo::Mundo;
+    let exterior = partida.modo == Modo::Mundo;
     let late = compas.latido() * (0.25 + 0.6 * compas.energia);
     for mut l in &mut foco {
         let c = if compas.rango() == 0 { [0.35, 0.12, 1.0] } else { COLOR_RANGO[compas.rango()] };
@@ -232,20 +252,29 @@ fn ambientar(
     fuego: Res<Fuego>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut antorchas: Query<&mut PointLight, With<Antorcha>>,
-    mut luna: Single<&mut DirectionalLight, With<Luna>>,
+    luna: Single<(&mut DirectionalLight, &mut Transform), With<Luna>>,
+    mut ambiente: ResMut<GlobalAmbientLight>,
     mut nieblas: Query<&mut DistanceFog>,
 ) {
-    let exterior = p.modo == crate::partida::Modo::Mundo;
-    let indice = if exterior { 2 } else { p.sala };
+    let exterior = p.modo == Modo::Mundo;
+    let coliseo = p.modo == Modo::Duelo;
+    let indice = if exterior { 3 } else if coliseo { 2 } else { p.sala };
     if *actual == indice {
         return;
     }
     *actual = indice;
+    let (mut luna, mut mira) = luna.into_inner();
     cielo.0 = if exterior { Color::srgb(0.56, 0.75, 0.9) } else { Color::srgb(0.02,0.018,0.045) };
     let (f, l, n) = if exterior {
         ([0.95, 0.6, 0.25], [1.0, 0.92, 0.82], [0.66, 0.70, 0.76])
-    } else { AMBIENTE[p.sala] };
-    luna.illuminance = if exterior { 21000.0 } else { 3600.0 };
+    } else { AMBIENTE[indice] };
+    luna.illuminance = if exterior { 21000.0 } else if coliseo { 6800.0 } else { 3600.0 };
+    if !exterior {
+        // En el coliseo aún queda sol; en la cripta, solo luna.
+        *mira = Transform::from_translation(if coliseo { crate::coliseo::OCASO } else { crate::cielo::LUNA }).looking_at(Vec3::ZERO, Vec3::Y);
+        (ambiente.color, ambiente.brightness) =
+            if coliseo { (Color::srgb(0.58, 0.60, 1.0), 330.0) } else { (Color::srgb(0.55, 0.6, 1.0), 170.0) };
+    }
     for mut a in &mut antorchas {
         a.color = Color::srgb(f[0], f[1], f[2]);
     }
@@ -283,7 +312,7 @@ fn despejar(
     mut commands: Commands,
     partida: Res<Partida>,
     cams: Query<(Entity, &Transform, &Camara)>,
-    mut q: Query<(Entity, &Tapa, &mut Visibility)>,
+    mut q: Query<(Entity, &Tapa, Option<&Solo>, &mut Visibility)>,
     hijos: Query<&Children>,
     mallas: Query<(), With<Mesh3d>>,
     mut puestas: Local<bool>,
@@ -312,7 +341,8 @@ fn despejar(
             })
         });
     }
-    for (e, t, mut v) in &mut q {
+    let aqui = if partida.modo == Modo::Duelo { Solo::Coliseo } else { Solo::Cripta };
+    for (e, t, solo, mut v) in &mut q {
         let estorba = |j: usize| match *t {
             Tapa::Suelo => false,
             Tapa::Muro(i) => muro[j][i],
@@ -321,7 +351,7 @@ fn despejar(
                 (i < 4 && sala != partida.sala) || columna[j][i]
             }
         };
-        let oculto = partida.modo == crate::partida::Modo::Mundo || vistas.clone().all(estorba);
+        let oculto = partida.modo == Modo::Mundo || solo.is_some_and(|s| *s != aqui) || vistas.clone().all(estorba);
         v.set_if_neq(if oculto { Visibility::Hidden } else { Visibility::Inherited });
         // Capa en la que se queda: la común o la del único que debe verlo.
         let capa = if vistas.len() < 2 || oculto || estorba(0) == estorba(1) { 0 } else { CAPA[estorba(0) as usize] };

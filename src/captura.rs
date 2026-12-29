@@ -53,7 +53,7 @@ impl Plugin for CapturaPlugin {
         }
         if let Some(dura) = std::env::var("DUELO_MEDIR").ok().and_then(|s| s.parse().ok()) {
             app.insert_resource(Medida { dura, t: 0.0, cuadros: Vec::new(), saltos: Vec::new() })
-                .insert_resource(crate::sonido::Silencio(true))
+                .insert_resource(crate::sonido::Silencio(std::env::var_os("DUELO_CAPTURA_AUDIO").is_none()))
                 .add_systems(Update, medir);
         }
         let Ok(carpeta) = std::env::var("DUELO_CAPTURA") else { return };
@@ -104,6 +104,9 @@ fn medir(
         p.automatico = true;
         if std::env::var("DUELO_ESCENA").is_ok_and(|s| s.ends_with("mundo")) {
             p.modo = Modo::Mundo;
+        } else if std::env::var("DUELO_ESCENA").is_ok_and(|s| s.ends_with("duelo")) {
+            p.modo = Modo::Duelo;
+            p.local = std::env::var("DUELO_ESCENA").is_ok_and(|s| s.contains("local"));
         }
         commands.run_system_cached(empezar);
         commands.queue(|w: &mut World| w.resource_mut::<Partida>().oleada = 3);
@@ -287,7 +290,15 @@ fn pasear(w: &mut World, i: usize) {
         (Vec3::new(-22.0, 0.0, -4.0), Vec3::new(-48.0, 0.0, -28.0), 0.3),
         (Vec3::new(-10.0, 0.0, -4.0), Vec3::new(-40.0, 0.0, -10.0), 0.08),
     ];
-    let vistas = if std::env::var("DUELO_ESCENA").is_ok_and(|s| s.contains("pinar")) { &pinar[..] } else { &vistas[..] };
+    // `sala`: la arena desde el centro, desde un lado y mirando arriba.
+    let sala = [
+        (Vec3::Z * 9.0, Vec3::ZERO, -0.12),
+        (Vec3::new(9.0, 0.0, 3.0), Vec3::new(-9.0, 0.0, -3.0), 0.05),
+        (Vec3::new(-3.0, 0.0, -9.0), Vec3::Z * 9.0, 0.25),
+        (Vec3::new(3.0, 0.0, 11.0), Vec3::ZERO, 0.75),
+    ];
+    let escena = std::env::var("DUELO_ESCENA").unwrap_or_default();
+    let vistas = if escena.contains("pinar") { &pinar[..] } else if escena.contains("sala") { &sala[..] } else { &vistas[..] };
     let Some(&(de, a, inclina)) = vistas.get(i) else { return };
     if let Ok(mut t) = w.query_filtered::<&mut Transform, With<Jugador>>().single_mut(w) {
         t.translation = de;

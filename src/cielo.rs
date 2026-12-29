@@ -26,7 +26,7 @@ use std::sync::{
 
 /// Hacia dónde está el sol: bajo y al noroeste, a un lado del camino al Trono.
 const SOL: Vec3 = Vec3::new(-0.78, 0.46, -0.52);
-const LUNA: Vec3 = Vec3::new(9.0, 19.0, 6.0);
+pub(crate) const LUNA: Vec3 = Vec3::new(9.0, 19.0, 6.0);
 
 pub struct CieloPlugin;
 
@@ -106,7 +106,7 @@ pub(crate) fn sombras_cripta() -> CascadeShadowConfig {
 }
 
 /// Al entrar y salir del valle.
-fn cambiar(
+pub(crate) fn cambiar(
     mut commands: Commands,
     p: Res<Partida>,
     mut fuera: Local<bool>,

@@ -11,6 +11,7 @@ pub mod azar;
 pub mod bosque;
 pub mod camara;
 pub mod cielo;
+pub mod coliseo;
 pub mod captura;
 pub mod compas;
 pub mod datos;
