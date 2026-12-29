@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::compas::{Compas, Fuente};
 use crate::pulso::{Analizador, HZ, Pulso};
-use crate::musica::PPM_PROPIA;
+use crate::flujo::Flujo;
 use crate::registro::Opciones;
-use crate::sonido::{Intensidad, Reproductor};
+use crate::sonido::Reproductor;
 
 #[derive(Default)]
 struct Oido {
@@ -302,7 +302,7 @@ fn marcar(
     mut e: ResMut<Escucha>,
     real: Res<Time<Real>>,
     musica: Option<Res<Reproductor>>,
-    intensidad: Res<Intensidad>,
+    flujo: Res<Flujo>,
     opciones: Res<Opciones>,
     mut captura: Local<Option<bool>>,
 ) {
@@ -330,16 +330,16 @@ fn marcar(
         // Mientras se busca el pulso de una canción nueva, no se juzga nada.
         _ if oyendo => (Fuente::Nada, antes, c.periodo, energia),
         _ => {
-            let periodo = 60.0 / PPM_PROPIA;
-            let t = if captura {
-                Some(time.elapsed_secs_f64())
-            } else {
-                // Sin tarjeta de sonido el compás sigue, aunque no se oiga.
-                Some(musica.and_then(|m| m.0.segundos()).unwrap_or_else(|| real.elapsed_secs_f64()) - ajuste)
-            };
-            match t {
-                Some(t) => (Fuente::Propia, t / periodo as f64, periodo, [0.3, 0.55, 0.85][intensidad.0]),
-                None => (Fuente::Nada, antes, periodo, 0.5),
+            let sonando = if captura { None } else { musica.and_then(|m| m.0.posicion()) };
+            match sonando {
+                Some((tiempos, periodo)) => (Fuente::Propia, tiempos - ajuste / periodo as f64, periodo, flujo.energia()),
+                None => {
+                    // En las capturas, o sin tarjeta de sonido, el compás sigue aunque
+                    // no se oiga y toma el tempo que tendría la música.
+                    let periodo = 60.0 / flujo.ppm();
+                    let dt = if captura { time.delta_secs() } else { real.delta_secs() };
+                    (Fuente::Propia, antes + (dt / periodo) as f64, periodo, flujo.energia())
+                }
             }
         }
     };

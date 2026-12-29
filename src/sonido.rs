@@ -4,7 +4,6 @@ use bevy::audio::{AddAudioSource, Volume};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 
 use crate::actor::{Actor, Bando, Estado, Suceso};
 use crate::azar::Azar;
@@ -67,10 +66,6 @@ pub struct Musica;
 #[derive(Resource, Clone)]
 pub struct Reproductor(pub Arc<Mando>);
 
-/// De 0 (calma) a 2: decide qué capas suenan y cuántas notas doradas hay.
-#[derive(Resource, Default)]
-pub struct Intensidad(pub usize);
-
 /// Se alterna con la tecla M.
 #[derive(Resource, Default)]
 pub struct Silencio(pub bool);
@@ -81,9 +76,8 @@ impl Plugin for SonidoPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<MusicaPropia>()
             .init_resource::<Silencio>()
-            .init_resource::<Intensidad>()
             .add_systems(Startup, preparar)
-            .add_systems(Update, (sonar.after(Simulacion).run_if(in_state(Pantalla::Juego)), avisar.after(Simulacion).run_if(in_state(Pantalla::Juego)), silenciar, animar_musica));
+            .add_systems(Update, (sonar.after(Simulacion).run_if(in_state(Pantalla::Juego)), avisar.after(Simulacion).run_if(in_state(Pantalla::Juego)), silenciar));
     }
 }
 
@@ -140,40 +134,6 @@ fn sumar(mut a: Vec<f32>, b: Vec<f32>, desde: f32) -> Vec<f32> {
     a
 }
 
-/// Más capas cuanto más arde la pelea. Cambia al empezar un compás.
-fn animar_musica(
-    c: Res<Compas>,
-    r: Res<Reproductor>,
-    pantalla: Res<State<Pantalla>>,
-    p: Res<Partida>,
-    actores: Query<&Actor>,
-    mut i: ResMut<Intensidad>,
-    mut ultimo: Local<i64>,
-    mut hasta: Local<i64>,
-) {
-    let compas = (c.pos / 4.0).floor() as i64;
-    if compas == *ultimo {
-        return;
-    }
-    *ultimo = compas;
-    let vivos = actores.iter().filter(|a| a.vivo() && a.bando == Bando::Enemigo).count();
-    let jefe = p.modo == Modo::Duelo || actores.iter().any(|a| a.vivo() && a.clase.es_jefe() && a.bando == Bando::Enemigo);
-    let quiere = match pantalla.get() {
-        Pantalla::Juego if vivos == 0 => 0,
-        Pantalla::Juego if jefe || vivos >= 4 || c.rango() >= 2 => 2,
-        Pantalla::Juego => 1,
-        _ => 0,
-    };
-    // Sube al momento; para bajar espera dos compases.
-    if quiere >= i.0 {
-        *hasta = compas + 2;
-    }
-    if quiere > i.0 || (quiere < i.0 && compas >= *hasta) {
-        i.0 = quiere;
-        r.0.intensidad.store(quiere as u32, Relaxed);
-    }
-}
-
 fn preparar(opciones: Res<Opciones>, mut commands: Commands, mut fuentes: ResMut<Assets<AudioSource>>, mut musicas: ResMut<Assets<MusicaPropia>>) {
     let musica = componer();
     commands.insert_resource(Reproductor(musica.mando.clone()));
@@ -215,7 +175,8 @@ fn preparar(opciones: Res<Opciones>, mut commands: Commands, mut fuentes: ResMut
     });
     commands.spawn((
         AudioPlayer(musicas.add(musica)),
-        PlaybackSettings { volume: volumen_musica(opciones.musica), ..PlaybackSettings::LOOP },
+        // No acaba nunca por sí sola. Con LOOP se guardaría en memoria todo lo ya oído.
+        PlaybackSettings { volume: volumen_musica(opciones.musica), ..PlaybackSettings::ONCE },
         Musica,
     ));
 }

@@ -18,7 +18,9 @@ fn carpeta_de_modelos() -> String {
 /// Sin esto, el sistema pide el sonido en bloques de un tercio de segundo: los
 /// golpes suenan tarde y el compás no se puede seguir.
 fn pedir_sonido_inmediato() {
-    for (nombre, valor) in [("PULSE_LATENCY_MSEC", "30"), ("PIPEWIRE_LATENCY", "512/48000")] {
+    // La última acorta la cola de 100 a 46 ms: cada golpe se oye antes.
+    let cola = "{ alsa.period-bytes = 4096 alsa.buffer-bytes = 16384 }";
+    for (nombre, valor) in [("PULSE_LATENCY_MSEC", "30"), ("PIPEWIRE_LATENCY", "512/48000"), ("PIPEWIRE_ALSA", cola)] {
         if std::env::var_os(nombre).is_none() {
             // Seguro: aún no hay más hilos.
             unsafe { std::env::set_var(nombre, valor) };
@@ -50,7 +52,7 @@ fn main() {
             efectos::EfectosPlugin,
             interfaz::InterfazPlugin,
             (marcas::MarcasPlugin, botin::BotinPlugin),
-            sonido::SonidoPlugin,
+            (sonido::SonidoPlugin, flujo::FlujoPlugin),
             escucha::EscuchaPlugin,
             (captura::CapturaPlugin, red::RedPlugin, sala::SalaPlugin, navegador::NavegadorPlugin),
         ))

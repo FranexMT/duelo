@@ -1124,6 +1124,7 @@ fn color_rango(c: &Compas) -> Color {
 #[allow(clippy::type_complexity)]
 fn marcador_ritmo(
     comun: Res<Compas>,
+    flujo: Res<crate::flujo::Flujo>,
     p: Res<Partida>,
     oidos: Query<(&Oido, &De)>,
     mut rangos: Query<(&mut Text, &mut TextColor, &mut TextFont, &De), With<Rango>>,
@@ -1144,7 +1145,9 @@ fn marcador_ritmo(
     }
     for (mut texto, de) in &mut rachas {
         let c = ritmo_de(&comun, &oidos, de);
-        let s = if !c.activo() || c.racha == 0 {
+        let s = if comun.fuente == Fuente::Propia && flujo.parada() {
+            "La música se ha parado\nPega con el latido para que vuelva".into()
+        } else if !c.activo() || c.racha == 0 {
             String::new()
         } else if p.versus() {
             // Entre personas el premio de daño es menor: ver `factor_duelo`.

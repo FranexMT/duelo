@@ -165,9 +165,18 @@ elemento. Si le das varios seguidos, a su lado se suma el total.
 
 ## Combate a ritmo
 
-La música del juego marca 126 pulsos por minuto. Sobre el bombo y las campanas
-se suman la caja, un bajo sincopado y una melodía con arpegios
-según lo intensa que esté la pelea. Pega cuando el aro que rodea al enemigo se
+La música se toca en vivo y responde a cómo peleas:
+
+- **Si sigues el compás, crece**: al bombo y el bajo se suman la caja, las guitarras y el arpa,
+  luego la melodía y por último el coro. También corre más: de 108 a 142 pulsos por minuto.
+- **Si lo pierdes, se apaga**: fallar, recibir golpes o pasar más de seis tiempos sin atacar a
+  ritmo le quita fuerza. Al final se frena como un disco y solo queda un latido.
+- **Un golpe a tiempo la devuelve.** Cada oleada y cada ronda empiezan algo más deprisa.
+
+Hay un tema para la cripta, otro para los duelos y los jefes y otro para el valle. En la
+práctica nunca se para, y con música de otro programa el juego la sigue, pero no la cambia.
+
+Pega cuando el aro que rodea al enemigo se
 cierre: el golpe ligero cae en ese mismo tiempo y el fuerte, medio tiempo después.
 La diana se ilumina en turquesa o en dorado cuando puedes acertar y se
 engrosa en la zona de perfecto. Si fallas, «Muy pronto» indica que debes
@@ -189,7 +198,7 @@ si es violeta, también puedes saltarla.
 Para defenderte de oído, escucha el tambor del primer y tercer tiempo. Los ataques
 físicos fuertes de la IA buscan esos acentos cuando la preparación lo permite.
 Un toque seco de madera avisa medio pulso antes del golpe si estás cerca
-(unos 238 ms con la música del juego). Si varios enemigos coinciden, suena
+(entre 211 y 278 ms con la música del juego). Si varios enemigos coinciden, suena
 un solo aviso. El volumen del aviso depende de Efectos. La música conserva
 su propio control de volumen.
 
@@ -231,7 +240,9 @@ cada cuadro.
 
 - `datos.rs`: personajes, ataques y equilibrio.
 - `actor.rs`, `ia.rs`, `partida.rs`: reglas, sin gráficos; se prueban con `cargo test`.
-- `musica.rs`: música propia por capas. `marcas.rs`: indicadores sobre los enemigos.
+- `flujo.rs`: cuánto se sigue el compás. `musica.rs`: la toca en vivo, con las partituras de
+  `temas.rs` y los sonidos de `instrumentos.rs`. `tests/latencia.rs` mide si el bombo se oye
+  cuando toca. `marcas.rs`: indicadores sobre los enemigos.
 - `objetos.rs`: cofres, reliquias y consumibles. `botin.rs`: sus iconos, avisos y auras.
 - `herramientas/iconos.py`: dibuja los iconos de `assets/iconos`.
 - `practica.rs`: lecciones. `registro.rs`: opciones y récords. `entrada.rs`: menús, mando y vibración.

@@ -684,7 +684,12 @@ impl Actor {
             _ if self.local => 1.0,
             Bando::Heroe if self.a_ritmo && compas.activo() => {
                 let especial = paso == 91;
-                let queda = compas.hasta_impacto(paso >= 90);
+                // Tan rápido no da tiempo a girarse por el camino: sale ya encarado.
+                if let Some(p) = self.intencion.apuntar.filter(|p| (*p - pos).with_y(0.0).length() > 0.1) {
+                    self.giro = angulo(p - pos);
+                }
+                let lejos = self.intencion.apuntar.is_some_and(|p| (p - pos).with_y(0.0).length() > atq.alcance);
+                let queda = compas.hasta_impacto(paso >= 90, lejos);
                 // Si no hay tiempo para toda la preparación, el golpe entra ya empezado.
                 self.t = (atq.desde - queda * atq.vel * 1.5).max(0.0);
                 let salida = (atq.hasta + 0.06 - atq.desde) / atq.vel;

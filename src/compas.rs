@@ -285,9 +285,11 @@ impl Compas {
 
     /// Segundos hasta el impacto de una acción tocada a ritmo: los golpes ligeros
     /// caen en el mismo tiempo que se pulsa y los fuertes, medio tiempo después.
-    pub fn hasta_impacto(&self, fuerte: bool) -> f32 {
+    /// `lejos`: hay que dar un paso para alcanzar, y eso lleva algo más.
+    pub fn hasta_impacto(&self, fuerte: bool, lejos: bool) -> f32 {
         let falta = -self.casilla().1 + if fuerte { self.periodo * 0.5 } else { 0.0 };
-        falta.max(0.07)
+        // Lo justo para que se vea venir el golpe: más se nota fuera de compás.
+        falta.max(if lejos { 0.07 } else { 0.04 })
     }
 
     /// Partida nueva: conserva la música y olvida todo lo demás.
